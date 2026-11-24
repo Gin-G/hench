@@ -70,15 +70,16 @@ cfAccess:
   # Application Audience (AUD) tag from Zero Trust > Access > Applications >
   # hench > Overview. Rendering fails until it is set.
   aud: "67dabe01c37ac2b4ef2e2903add1bb43b78d3eeefc6f6ccdb05d88ee2c8f9765"
-  # Checked by the API in addition to the Access policy, so loosening the
-  # policy by mistake does not expose bank data.
-  # Each address is its own user with their own data and key. Add one here
-  # and to the Access policy to let someone in.
-  allowedEmails:
-    - nickco7@gmail.com
-  # Who the data from before separate users belongs to (and whose Longmont
-  # login the utility fetch uses). Empty = the first allowed email.
-  ownerEmail: ""
+  # Who may sign in, checked by the API in addition to the Access policy so
+  # loosening the policy by mistake does not expose bank data. Each address
+  # is its own user with their own data and key. Kept in OpenBao, not here,
+  # so no one's address is in this repo:
+  #   bao kv put kv/hench/access allowed_emails="you@x.com,them@y.com" owner=you@x.com
+  # allowed_emails: commas or spaces. owner (optional): who the data from
+  # before separate users belongs to and whose Longmont login the utility
+  # fetch uses; defaults to the first allowed email.
+  # The backend does not start until this secret exists.
+  secretPath: hench/access
 # OpenBao Transit wraps each user's data key with a key of their own,
 # <keyPrefix><user id>. The backend authenticates with Kubernetes auth as
 # k8sRole; see README "Per-user encryption" for the policy it needs.

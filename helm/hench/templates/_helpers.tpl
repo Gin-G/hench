@@ -24,6 +24,10 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{ .Values.app.name }}-longmont
 {{- end -}}
 
+{{- define "hench.accessSecret" -}}
+{{ .Values.app.name }}-access
+{{- end -}}
+
 {{- define "hench.googleSecret" -}}
 {{ .Values.app.name }}-google
 {{- end -}}
@@ -76,8 +80,19 @@ Plaid + Fernet secrets come from the ESO-managed config secret.
   value: {{ required "cfAccess.teamDomain is required" .Values.cfAccess.teamDomain | quote }}
 - name: CF_ACCESS_AUD
   value: {{ required "cfAccess.aud is required: copy the AUD tag from the hench Access application" .Values.cfAccess.aud | quote }}
+# From OpenBao (templates/access-externalsecret.yaml). Not optional: without
+# it nobody could sign in, so the pod waits for the secret instead.
 - name: CF_ACCESS_ALLOWED_EMAILS
-  value: {{ required "cfAccess.allowedEmails is required" .Values.cfAccess.allowedEmails | toJson | quote }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "hench.accessSecret" . }}
+      key: allowed_emails
+- name: HENCH_OWNER_EMAIL
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "hench.accessSecret" . }}
+      key: owner
+      optional: true
 {{- if .Values.longmont.enabled }}
 # Optional so the pods still start if the Longmont secret has not synced; the
 # utility fetch then reports itself unconfigured instead.
@@ -111,10 +126,6 @@ Plaid + Fernet secrets come from the ESO-managed config secret.
       optional: true
 - name: GOOGLE_REDIRECT_URI
   value: {{ printf "https://%s/api/oauth/google/callback" .Values.frontend.fqdn | quote }}
-{{- end }}
-{{- with .Values.cfAccess.ownerEmail }}
-- name: HENCH_OWNER_EMAIL
-  value: {{ . | quote }}
 {{- end }}
 # Per-user data keys, wrapped by OpenBao Transit (see backend app/keys.py).
 # The pod logs in with its service account token via Kubernetes auth.

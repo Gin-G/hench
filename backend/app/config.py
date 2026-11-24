@@ -5,10 +5,12 @@ setting — no code paths branch on it beyond picking the API host.
 """
 from __future__ import annotations
 
+import json
 from functools import lru_cache
+from typing import Annotated
 
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -88,8 +90,10 @@ class Settings(BaseSettings):
     # both unset for local dev; production refuses to start without them.
     cf_access_team_domain: str = Field(default="", alias="CF_ACCESS_TEAM_DOMAIN")
     cf_access_aud: str = Field(default="", alias="CF_ACCESS_AUD")
-    # JSON list. Checked in addition to the Access policy, not instead of it.
-    cf_access_allowed_emails: list[str] = Field(
+    # Checked in addition to the Access policy, not instead of it. In the
+    # cluster it comes from OpenBao (hench/access), so no address is in the
+    # repo. Commas, whitespace or a JSON list.
+    cf_access_allowed_emails: Annotated[list[str], NoDecode] = Field(
         default_factory=list, alias="CF_ACCESS_ALLOWED_EMAILS"
     )
 
@@ -124,6 +128,14 @@ class Settings(BaseSettings):
     ntfy_token: str = Field(default="", alias="NTFY_TOKEN")
     # The app's own address, opened by tapping a notification.
     app_url: str = Field(default="", alias="HENCH_APP_URL")
+
+    @field_validator("cf_access_allowed_emails", mode="before")
+    @classmethod
+    def _split_emails(cls, v):
+        if isinstance(v, str):
+            v = v.strip()
+            v = json.loads(v) if v.startswith("[") else v.replace(",", " ").split()
+        return [e.strip().lower() for e in v if e.strip()]
 
     @property
     def owner(self) -> str:

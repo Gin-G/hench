@@ -54,9 +54,8 @@ CronJob and on demand via the `SYNC_UPDATES_AVAILABLE` webhook at `/api/webhook`
 
 ## Users and per-user encryption
 
-Sign-in is Cloudflare Access (Google). Every allow-listed email
-(`cfAccess.allowedEmails`, and the Access policy) is its own user, created on
-first sign-in, with their own linked banks, bills, plan and net worth. Every
+Sign-in is Cloudflare Access (Google). Every allow-listed email is its own
+user, created on first sign-in, with their own linked banks, bills, plan and net worth. Every
 query is filtered to the signed-in user by one session hook
 (`backend/app/tenancy.py`); a query run with no user in scope fails.
 
@@ -92,8 +91,20 @@ anything still in plaintext (a no-op once done). Other maintenance:
 and `keys rewrap` moves keys wrapped locally (dev, with `FERNET_KEY`) into
 OpenBao.
 
-Data from before there were users belongs to `cfAccess.ownerEmail`, or the
-first allowed email when that is empty. The Longmont utility login is that
+The allow-list lives in OpenBao, not this repo, and an address has to be
+both there and in the Access policy to get in:
+
+```sh
+bao kv put kv/hench/access allowed_emails="you@example.com,them@example.com" owner=you@example.com
+```
+
+The ExternalSecret refreshes hourly; `kubectl -n hench rollout restart
+deploy/hench-backend` picks a change up after that (or annotate the
+ExternalSecret `hench-access-eso` with `force-sync=$(date +%s)` to sync now).
+The backend does not start until the secret exists.
+
+Data from before there were users belongs to `owner`, or the first allowed
+email when that is unset. The Longmont utility login is that
 user's too; a Gmail-read bill (Xcel) is read for whoever connected Gmail.
 
 ## Budgets and phone alerts
