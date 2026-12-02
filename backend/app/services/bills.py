@@ -463,17 +463,92 @@ def _is_loan_payment(stream: RecurringStream) -> bool:
     ).startswith("LOAN_PAYMENTS")
 
 
+# How early a payment can go out and still be the one Plaid predicted.
+_PAID_EARLY_BY = timedelta(days=7)
+_WORD = re.compile(r"[a-z]{4,}")
+# Words in ACH descriptions that say nothing about who is being paid.
+_NOISE = {"orig", "name", "entry", "descr", "payment", "pymt", "online", "transfer",
+          "from", "with", "card", "ending", "autopay", "auto", "mortg", "loan", "trace"}
+
+
+def _words(text: str | None) -> set[str]:
+    return set(_WORD.findall((text or "").lower())) - _NOISE
+
+
+async def _paid_streams(
+    session: AsyncSession, streams: list[RecurringStream], today: date
+) -> set[str]:
+    """Detected payments whose next occurrence has already gone out.
+
+    Plaid keeps predicting a payment until it has folded the transaction into
+    the stream, which trails the money by days, and a pending ACH carries a
+    different description from the posted one ("ORIG CO NAME:DOVENMUEHLE"
+    rather than "DOVENMUEHLE MTG MORTG PYMT"). Left alone, a mortgage paid
+    yesterday stays due today, and the planner moves money to cover it
+    again. So a stream counts as paid when its account has an outflow, newer
+    than the last one Plaid gave the stream, from up to a week before the
+    predicted date: the same amount within 2%, or a name sharing a word with
+    the stream's and within 25% of the amount (an escrow change). Each
+    transaction pays one stream at most.
+    """
+    due = {
+        st.stream_id: st
+        for st in streams
+        if st.predicted_next_date is not None
+        and today <= st.predicted_next_date <= today + _PAID_EARLY_BY
+    }
+    if not due:
+        return set()
+    earliest = min(st.predicted_next_date for st in due.values()) - _PAID_EARLY_BY
+    txns = (
+        await session.scalars(
+            select(Transaction).where(
+                Transaction.account_id.in_({st.account_id for st in due.values()}),
+                Transaction.amount > 0,
+                Transaction.date >= earliest,
+            )
+        )
+    ).all()
+    used: set[str] = set()
+    paid: set[str] = set()
+    # Closest-to-predicted first, so two similar streams take the right one.
+    for st in sorted(due.values(), key=lambda st: st.predicted_next_date):
+        expected = st.last_amount or st.average_amount
+        if expected is None or expected <= 0:
+            continue
+        known = set(st.transaction_ids or [])
+        names = _words(st.description) | _words(st.merchant_name)
+        for t in sorted(txns, key=lambda t: abs((t.date - st.predicted_next_date).days)):
+            if (
+                t.transaction_id in used
+                or t.transaction_id in known
+                or t.account_id != st.account_id
+                or t.date < st.predicted_next_date - _PAID_EARLY_BY
+                or (st.last_date is not None and t.date <= st.last_date)
+            ):
+                continue
+            off = abs(t.amount - expected) / expected
+            named = bool(names & (_words(t.name) | _words(t.merchant_name)))
+            if off <= Decimal("0.02") or (named and off <= Decimal("0.25")):
+                used.add(t.transaction_id)
+                paid.add(st.stream_id)
+                break
+    return paid
+
+
 def _stream_payments(
     streams: list[RecurringStream],
     accounts: dict[str, Account],
     today: date,
     end: date,
     plans: dict[str, list[tuple[date, Decimal]]] | None = None,
+    paid: set[str] | None = None,
 ) -> list[UpcomingPayment]:
     payments = []
     for stream in streams:
         if stream.predicted_next_date is None:
             continue
+        already_paid = stream.stream_id in (paid or set())
         usual, usual_basis = stream_amount(stream)
         own_plans = (plans or {}).get(stream.stream_id, [])
         drift = plan_drift(stream.frequency)
@@ -485,6 +560,11 @@ def _stream_payments(
             # A prediction already in the past is stale, not overdue — the
             # stream is detected, not owed.
             if due < today:
+                continue
+            if already_paid:
+                # This one went out early or is still pending: the balance
+                # already reflects it. Later ones are still to come.
+                already_paid = False
                 continue
             chosen = _chosen(own_plans, due, drift)
             payments.append(
@@ -558,7 +638,10 @@ async def build_upcoming(
     payments = (
         _bill_payments(bills, by_id, today, end)
         + _card_payments(by_id, today, end, credits, card_plans)
-        + _stream_payments(streams, by_id, today, end, stream_plans)
+        + _stream_payments(
+            streams, by_id, today, end, stream_plans,
+            await _paid_streams(session, streams, today),
+        )
     )
     payments = [
         p
