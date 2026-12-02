@@ -123,13 +123,13 @@ and only the backend's token may publish. One-time setup once the pod is up:
 
 ```sh
 NS=hench; POD=$(kubectl -n $NS get pod -l app=hench-ntfy -o name)
-kubectl -n $NS exec $POD -- sh -c 'NTFY_PASSWORD=$(head -c 24 /dev/urandom | base64) \
-  ntfy user add --config /etc/ntfy/server.yml hench-publisher'
-kubectl -n $NS exec $POD -- ntfy access --config /etc/ntfy/server.yml hench-publisher 'hench-*' write-only
-kubectl -n $NS exec $POD -- ntfy access --config /etc/ntfy/server.yml everyone 'hench-*' read-only
-kubectl -n $NS exec $POD -- ntfy token add --config /etc/ntfy/server.yml hench-publisher
+kubectl -n $NS exec $POD -- sh -c 'NTFY_PASSWORD=$(head -c 24 /dev/urandom | base64) ntfy user add hench-publisher'
+kubectl -n $NS exec $POD -- ntfy access hench-publisher 'hench-*' write-only
+kubectl -n $NS exec $POD -- ntfy access everyone 'hench-*' read-only
+kubectl -n $NS exec $POD -- ntfy token add hench-publisher
 # Put the tk_... token in OpenBao; the ExternalSecret hands it to the backend.
 bao kv put kv/hench/ntfy token=tk_...
+kubectl -n $NS annotate externalsecret hench-ntfy-eso force-sync=$(date +%s) --overwrite
 kubectl -n $NS rollout restart deploy/hench-backend
 ```
 
