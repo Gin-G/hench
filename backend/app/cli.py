@@ -9,6 +9,8 @@ Usage:
     python -m app.cli keys rewrap     # move locally wrapped keys into OpenBao
     python -m app.cli users           # list users
     python -m app.cli users set-email ID EMAIL
+    python -m app.cli merge OLD NEW [--pair 6478=3537] [--keep-unmatched] [--apply]
+                                      # fold a re-linked bank's old item into the new one
 """
 from __future__ import annotations
 
@@ -148,6 +150,47 @@ async def _run_users(set_email: tuple[int, str] | None) -> None:
                 print(f"{u.id}\t{u.email}\t{u.key_provider or 'no key yet'}")
 
 
+async def _run_merge(old: str, new: str, pairs: list[str], keep_unmatched: bool, apply: bool) -> None:
+    """Fold item OLD into NEW (ids or unique prefixes). A dry run unless --apply."""
+    from plaid.model.item_remove_request import ItemRemoveRequest
+
+    from .plaid_client import get_plaid_client
+    from .services.relink import merge_items
+
+    by_hand = dict(p.split("=", 1) for p in pairs)
+    async with SessionLocal() as session:
+        with tenancy.as_system():
+            found = {}
+            for prefix in (old, new):
+                rows = (
+                    await session.execute(
+                        select(Item.item_id, Item.user_id).where(Item.item_id.like(f"{prefix}%"))
+                    )
+                ).all()
+                if len(rows) != 1:
+                    raise SystemExit(f"{prefix!r} matches {len(rows)} items")
+                found[prefix] = rows[0]
+            (old_id, uid), (new_id, new_uid) = found[old], found[new]
+            if uid != new_uid:
+                raise SystemExit("those items belong to different users")
+            user = await session.get(User, uid)
+        await users.unlock(session, user)
+        with tenancy.as_user(uid):
+            token = legacy((await session.get(Item, old_id)).access_token)
+            report = await merge_items(session, old_id, new_id, by_hand, keep_unmatched)
+            print(report)
+            if not apply:
+                await session.rollback()
+                print("dry run: nothing changed; add --apply to keep it")
+                return
+            await session.commit()
+    try:
+        get_plaid_client().item_remove(ItemRemoveRequest(access_token=token))
+        print(f"removed item {old_id} at Plaid")
+    except Exception as exc:  # noqa: BLE001 - often already dead at the bank
+        print(f"could not remove item {old_id} at Plaid: {exc}")
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser(prog="hench")
@@ -163,6 +206,15 @@ def main() -> None:
     users_cmd.add_argument("action", nargs="?", choices=["set-email"])
     users_cmd.add_argument("user_id", nargs="?", type=int)
     users_cmd.add_argument("email", nargs="?")
+    merge_cmd = sub.add_parser("merge", help="fold a re-linked bank's old item into the new one")
+    merge_cmd.add_argument("old")
+    merge_cmd.add_argument("new")
+    merge_cmd.add_argument(
+        "--pair", action="append", default=[], metavar="OLDMASK=NEWMASK",
+        help="pair accounts by hand, e.g. a card the bank replaced",
+    )
+    merge_cmd.add_argument("--keep-unmatched", action="store_true")
+    merge_cmd.add_argument("--apply", action="store_true", help="commit; default is a dry run")
     args = parser.parse_args()
 
     if args.command == "sync":
@@ -176,6 +228,8 @@ def main() -> None:
         asyncio.run(_run_encrypt())
     elif args.command == "keys":
         asyncio.run(_run_rewrap())
+    elif args.command == "merge":
+        asyncio.run(_run_merge(args.old, args.new, args.pair, args.keep_unmatched, args.apply))
     elif args.command == "users":
         if args.action == "set-email" and not (args.user_id and args.email):
             parser.error("users set-email needs a user id and an email")

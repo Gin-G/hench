@@ -55,6 +55,17 @@
     reload();
   }
 
+  // Connections the bank has cut off: nothing at them updates until the
+  // user signs in again, so every balance shown for them is going stale.
+  let broken = $derived(items.filter((it) => it.status === "login_required"));
+
+  function since(ts) {
+    if (!ts) return "a while";
+    const days = Math.floor((Date.now() - new Date(ts)) / 86400000);
+    if (days < 1) return "today";
+    return days === 1 ? "1 day" : `${days} days`;
+  }
+
   $effect(() => {
     loadMeta();
     api.me().then((m) => (me = m)).catch(() => {});
@@ -67,11 +78,12 @@
   </div>
   <div class="connections">
     {#each items as it}
-      <span class="item" class:warn={it.status === "login_required"}>
-        {it.institution_name || it.item_id.slice(0, 8)}
-        {#if it.status === "login_required"}
-          <Link itemId={it.item_id} label="Re-auth" onDone={refresh} />
-        {/if}
+      <span
+        class="item"
+        class:warn={it.status === "login_required"}
+        title={it.last_synced_at ? `Last synced ${new Date(it.last_synced_at).toLocaleString()}` : "Never synced"}
+      >
+        {it.status === "login_required" ? "⚠ " : ""}{it.institution_name || it.item_id.slice(0, 8)}
       </span>
     {/each}
     <Link onDone={refresh} />
@@ -81,6 +93,23 @@
 </header>
 
 <main>
+  {#each broken as it (it.item_id)}
+    <div class="disconnected" role="alert">
+      <div>
+        <strong>{it.institution_name || "A bank"} is disconnected.</strong>
+        Its balances and transactions stopped updating
+        {since(it.last_synced_at) === "today" ? "today" : `${since(it.last_synced_at)} ago`},
+        so what you see here for it is out of date. Sign in to fix it. This repairs
+        the same connection, so nothing is duplicated.
+      </div>
+      <Link
+        itemId={it.item_id}
+        label={`Fix ${it.institution_name || "connection"}`}
+        danger
+        onDone={refresh}
+      />
+    </div>
+  {/each}
   <div class="controls">
     <div class="tabs">
       <button class:active={view === "sankey"} onclick={() => (view = "sankey")}>
@@ -170,6 +199,22 @@
     gap: 0.4rem;
   }
   .item.warn {
+    color: var(--danger);
+    font-weight: 600;
+  }
+  .disconnected {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 1rem;
+    padding: 0.8rem 1rem;
+    border: 1px solid var(--danger);
+    border-left-width: 4px;
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--danger) 12%, var(--panel));
+  }
+  .disconnected strong {
     color: var(--danger);
   }
   /* Most of a big monitor, never narrower than 1100px. */

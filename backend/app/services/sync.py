@@ -9,11 +9,12 @@ from __future__ import annotations
 import logging
 from datetime import date, datetime, timezone
 
+import plaid
 from plaid.model.transactions_sync_request import TransactionsSyncRequest
 from plaid.model.transactions_sync_request_options import (
     TransactionsSyncRequestOptions,
 )
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -30,6 +31,37 @@ from .longmont import sync_longmont
 from .xcel import sync_xcel
 
 log = logging.getLogger("hench.sync")
+
+# Plaid errors that only the user can clear, by signing in to the bank again
+# through Link's update mode. Retrying the sync will not help.
+NEEDS_LOGIN = {
+    "ITEM_LOGIN_REQUIRED",
+    "PENDING_EXPIRATION",
+    "PENDING_DISCONNECT",
+    "ACCESS_NOT_GRANTED",
+    "INVALID_CREDENTIALS",
+    "INVALID_MFA",
+    "ITEM_LOCKED",
+    "USER_SETUP_REQUIRED",
+}
+
+
+class ItemNeedsLogin(RuntimeError):
+    """The bank connection is broken until the user re-authenticates."""
+
+    def __init__(self, item_id: str, code: str):
+        super().__init__(f"item={item_id} needs login: {code}")
+        self.item_id = item_id
+        self.code = code
+
+
+async def mark_needs_login(session: AsyncSession, item_id: str) -> None:
+    """Flag an Item as broken, in its own commit, so the UI offers the fix
+    even though the sync that found it was rolled back."""
+    await session.execute(
+        update(Item).where(Item.item_id == item_id).values(status="login_required")
+    )
+    await session.commit()
 
 
 def _pfc(txn: dict) -> tuple[str | None, str | None, str | None]:
@@ -120,7 +152,19 @@ async def _upsert_transactions(
 
 
 async def sync_item(session: AsyncSession, item: Item) -> SyncResult:
-    """Run a full sync loop for a single Item. Commits via caller's session."""
+    """Run a full sync loop for a single Item. Commits via caller's session.
+
+    Raises ItemNeedsLogin when the bank wants the user to sign in again."""
+    try:
+        return await _sync_item(session, item)
+    except plaid.ApiException as exc:
+        code = enrich._plaid_error_code(exc)
+        if code in NEEDS_LOGIN:
+            raise ItemNeedsLogin(item.item_id, code) from exc
+        raise
+
+
+async def _sync_item(session: AsyncSession, item: Item) -> SyncResult:
     client = get_plaid_client()
     access_token = legacy(item.access_token)
     compiled_rules = await rules_svc.load_rules(session)
@@ -216,45 +260,60 @@ async def alert_safely(session: AsyncSession, user: User) -> None:
 async def sync_user(session: AsyncSession, user: User) -> list[SyncResult]:
     """Every Item one user has linked, then the bills read from outside for
     them. Runs in that user's scope, with their key unlocked."""
+    # Plain values: a rollback after a failed Item expires every loaded
+    # object, and reading an expired attribute here would need a lazy load
+    # the async session cannot do.
+    user_id, email = user.id, user.email
     await users.unlock(session, user)
     results = []
-    with tenancy.as_user(user.id):
-        for item in (await session.scalars(select(Item))).all():
-            result = await _isolated(
-                session, f"sync of item={item.item_id}", lambda: sync_item(session, item)
-            )
-            if result is not None:
-                results.append(result)
+    with tenancy.as_user(user_id):
+        item_ids = (await session.scalars(select(Item.item_id))).all()
+        for item_id in item_ids:
+            try:
+                item = await session.get(Item, item_id, populate_existing=True)
+                results.append(await sync_item(session, item))
+                await session.commit()
+            except ItemNeedsLogin as exc:
+                await session.rollback()
+                log.warning("%s", exc)
+                await mark_needs_login(session, item_id)
+            except Exception:  # noqa: BLE001 - one bad item shouldn't stop the rest
+                log.exception("sync of item=%s failed", item_id)
+                await session.rollback()
+        await session.refresh(user)
         await _isolated(
             session,
-            f"budget alerts for user={user.id}",
+            f"budget alerts for user={user_id}",
             lambda: alert_new_charges(session, user, date.today()),
         )
 
         # Bills read from outside: the Longmont portal login is the owner's;
         # a mailbox is read for whoever connected one.
         sources = []
-        if user.email == get_settings().owner:
+        if email == get_settings().owner:
             sources.append(("longmont", sync_longmont))
         if await session.scalar(select(OAuthToken.provider).limit(1)) is not None:
             sources.append(("xcel", sync_xcel))
         for name, source in sources:
             status = await _isolated(
-                session, f"{name} sync for user={user.id}", lambda: source(session)
+                session, f"{name} sync for user={user_id}", lambda: source(session)
             )
-            log.info("%s user=%s: %s", name, user.id, status)
+            log.info("%s user=%s: %s", name, user_id, status)
     return results
 
 
 async def sync_all(session: AsyncSession) -> list[SyncResult]:
     """Every user's Items, each in its own user's scope."""
     with tenancy.as_system():
-        everyone = (await session.scalars(select(User).order_by(User.id))).all()
+        everyone = (await session.scalars(select(User.id).order_by(User.id))).all()
     results = []
-    for user in everyone:
+    for user_id in everyone:
         try:
+            # Fresh each time: an earlier user's rollback expires loaded rows.
+            with tenancy.as_system():
+                user = await session.get(User, user_id, populate_existing=True)
             results += await sync_user(session, user)
         except Exception:  # noqa: BLE001 - say, their key could not be unlocked
-            log.exception("sync failed for user=%s", user.id)
+            log.exception("sync failed for user=%s", user_id)
             await session.rollback()
     return results

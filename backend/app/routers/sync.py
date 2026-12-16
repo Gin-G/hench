@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,7 +15,14 @@ from .. import tenancy, users
 from ..db import get_session
 from ..models import Item, User
 from ..schemas import ItemOut, SyncResult
-from ..services.sync import alert_safely, sync_item, sync_user
+from ..services.sync import (
+    NEEDS_LOGIN,
+    ItemNeedsLogin,
+    alert_safely,
+    mark_needs_login,
+    sync_item,
+    sync_user,
+)
 
 log = logging.getLogger("hench.sync")
 router = APIRouter(tags=["sync"])
@@ -37,7 +44,16 @@ async def trigger_sync(
         item = await session.get(Item, item_id)
         if item is None:
             return []
-        return [await sync_item(session, item)]
+        bank = item.institution_name or "This bank"
+        try:
+            return [await sync_item(session, item)]
+        except ItemNeedsLogin as exc:
+            await session.rollback()
+            await mark_needs_login(session, item_id)
+            raise HTTPException(
+                status_code=409,
+                detail=f"{bank} needs you to sign in again ({exc.code})",
+            ) from exc
     return await sync_user(session, request.state.user)
 
 
@@ -79,14 +95,20 @@ async def _handle_webhook(
     item = await session.get(Item, item_id)
 
     if webhook_type == "TRANSACTIONS" and webhook_code == "SYNC_UPDATES_AVAILABLE":
-        result = await sync_item(session, item)
+        try:
+            result = await sync_item(session, item)
+        except ItemNeedsLogin:
+            await session.rollback()
+            await mark_needs_login(session, item_id)
+            return {"status": "login_required"}
         await alert_safely(session, owner)
         return {"status": "synced", "result": result.model_dump()}
 
     # Item needs re-auth — flag it so the UI can offer Link update mode.
     error_code = (body.get("error") or {}).get("error_code")
     if webhook_type == "ITEM" and (
-        error_code == "ITEM_LOGIN_REQUIRED" or webhook_code == "PENDING_EXPIRATION"
+        error_code in NEEDS_LOGIN
+        or webhook_code in ("PENDING_EXPIRATION", "PENDING_DISCONNECT")
     ):
         item.status = "login_required"
         await session.flush()

@@ -22,7 +22,7 @@ backend/app/config.py      All settings, env-driven (see Run locally)
 backend/app/tenancy.py     Session hook that scopes every query to the signed-in user
 backend/app/access.py      Cloudflare Access JWT verification
 backend/app/keys.py, crypto.py   Per-user data keys (OpenBao Transit or local Fernet) and field encryption
-backend/app/cli.py         `python -m app.cli {sync,longmont,xcel,encrypt,keys,users}`
+backend/app/cli.py         `python -m app.cli {sync,longmont,xcel,encrypt,keys,users,merge}`
 backend/app/certs/         Public Sectigo intermediate cert; the Longmont portal omits it from its chain, so longmont.py adds it
 backend/alembic/versions/  Numbered migrations 0001_... to 0017_...
 frontend/src/              App.svelte + lib/*.svelte views, lib/api.js
@@ -84,6 +84,7 @@ Env (all in `backend/app/config.py`): `DATABASE_URL`, `PLAID_CLIENT_ID`, `PLAID_
 - `PLAID_REDIRECT_URI` must be registered in the Plaid dashboard before it is set, or Link fails with `INVALID_FIELD`.
 - Plaid webhooks are currently blocked by Cloudflare Access and the API's JWT check, and the Plaid-Verification JWT is not verified; sync is effectively nightly-only.
 - The Longmont portal fetch is rate-limited (one login per 6h, a day's backoff after a rejected password). Don't loop it.
+- Linking a bank that is already linked makes a new Item with new account and transaction ids. `/link/exchange` merges the old Item into it (`services/relink.py`); repairing a broken connection should go through update mode (the red Fix button) instead. For an Item that was doubled before the merge existed, run `python -m app.cli merge OLD NEW [--pair OLDMASK=NEWMASK]`. It is a dry run until you pass `--apply`.
 - The backend won't start until the access ExternalSecret exists.
 
 ## Other docs

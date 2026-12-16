@@ -64,6 +64,8 @@ liabilities populate immediately on link.
 - [ ] Restore Plaid webhook delivery, which Cloudflare Access and the API token check now block — needs an Access bypass and API exemption for /api/webhook plus Plaid-Verification JWT checking, so sync is nightly-only until then
 - [x] Fix the UI not re-rendering after a sync or a bank link: App.svelte reloads only months and items, while Sankey and Transactions re-fetch solely on a month prop change
 - [ ] Verify the Plaid-Verification JWT on the webhook, which is currently unchecked
+- [x] Flag a bank connection as broken when a sync hits ITEM_LOGIN_REQUIRED (not only from the blocked webhook), and show a red Fix button that repairs it in update mode
+- [x] Merge a bank linked again from scratch into its old Item, so a re-link does not double every account, paycheck and payment (`python -m app.cli merge` for one already doubled)
 - [x] Fix sync_all error handling, which leaves the session in pending-rollback so one bad Item fails the rest
 - [ ] Make category filtering honour overrides instead of matching only category_primary and pfc_primary
 - [ ] Add a way to create rules, since the Rule table and categorize() exist but nothing writes to them
