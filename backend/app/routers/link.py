@@ -7,6 +7,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from plaid.model.country_code import CountryCode
 from plaid.model.institutions_get_by_id_request import InstitutionsGetByIdRequest
 from plaid.model.item_get_request import ItemGetRequest
+from plaid.model.item_remove_request import ItemRemoveRequest
+from plaid.model.link_token_create_request_update import LinkTokenCreateRequestUpdate
 from plaid.model.item_public_token_exchange_request import (
     ItemPublicTokenExchangeRequest,
 )
@@ -26,6 +28,7 @@ from ..schemas import (
     ExchangePublicTokenRequest,
     ExchangePublicTokenResponse,
 )
+from ..services.relink import merge_items, same_bank_items
 from ..services.sync import sync_item
 
 log = logging.getLogger("hench.link")
@@ -72,6 +75,8 @@ async def create_link_token(
         if item is None:
             raise HTTPException(status_code=404, detail="unknown item_id")
         kwargs["access_token"] = legacy(item.access_token)
+        # Let the user add accounts at the bank they did not share before.
+        kwargs["update"] = LinkTokenCreateRequestUpdate(account_selection_enabled=True)
     else:
         kwargs["products"] = [Products(p) for p in settings.plaid_products]
         # Only valid on an initial link — update mode rejects it.
@@ -138,8 +143,28 @@ async def exchange_public_token(
     # Kick off an initial sync so the dashboard has data immediately.
     try:
         await sync_item(session, item)
+        synced = True
     except Exception:  # noqa: BLE001
         log.exception("initial sync failed for item=%s", item_id)
+        synced = False
+
+    # The same bank linked again from scratch, rather than repaired in update
+    # mode: fold the old connection into this one, or every account there
+    # would count twice. Only once the new one has its transactions, so the
+    # merge can tell which old ones it already carries.
+    removed_tokens = []
+    if synced:
+        for old in await same_bank_items(session, item):
+            old_id, old_token = old.item_id, legacy(old.access_token)
+            report = await merge_items(session, old_id, item_id, keep_unmatched=True)
+            log.info("re-link of the same bank: %s", report)
+            removed_tokens.append((old_id, old_token))
+        await session.commit()
+    for old_id, token in removed_tokens:
+        try:
+            client.item_remove(ItemRemoveRequest(access_token=token))
+        except Exception:  # noqa: BLE001 - often already dead at the bank
+            log.warning("could not remove old item=%s at Plaid", old_id)
 
     return ExchangePublicTokenResponse(
         item_id=item_id, institution_name=institution_name

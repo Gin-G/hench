@@ -2,7 +2,7 @@
   import { api } from "./api.js";
 
   // itemId set => Link "update mode" (re-auth an existing Item).
-  let { itemId = null, label = "Connect a bank", onDone = () => {} } = $props();
+  let { itemId = null, label = "Connect a bank", danger = false, onDone = () => {} } = $props();
 
   let busy = $state(false);
   let error = $state(null);
@@ -17,8 +17,14 @@
         onSuccess: async (public_token) => {
           try {
             if (itemId) {
-              // Update mode: token unchanged, just resync.
-              await api.syncNow(itemId);
+              // Update mode: token unchanged, just resync. Done either way,
+              // so the header shows whether the connection came back.
+              try {
+                await api.syncNow(itemId);
+              } finally {
+                onDone();
+              }
+              return;
             } else {
               await api.exchangePublicToken(public_token);
             }
@@ -42,7 +48,7 @@
   }
 </script>
 
-<button class:primary={!itemId} onclick={open} disabled={busy}>
+<button class:primary={!itemId && !danger} class:danger onclick={open} disabled={busy}>
   {busy ? "Opening…" : label}
 </button>
 {#if error}

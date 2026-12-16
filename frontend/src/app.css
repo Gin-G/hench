@@ -50,6 +50,16 @@ button.primary {
 button.primary:hover {
   background: var(--accent-hover);
 }
+button.danger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+  font-weight: 600;
+}
+button.danger:hover {
+  filter: brightness(1.1);
+  background: var(--danger);
+}
 
 select,
 input {
