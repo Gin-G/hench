@@ -5,6 +5,6 @@ pydantic-settings>=2.7,<3.0
 SQLAlchemy[asyncio]>=2.0.30,<2.1
 asyncpg>=0.29,<0.31
 alembic>=1.13,<2.0
-plaid-python>=18.0.0
+plaid-python==47.0.0  # 48 moved plaid.model; pinned until the imports are ported
 cryptography>=43.0
 PyJWT[crypto]>=2.8,<3.0
