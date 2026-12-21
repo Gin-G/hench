@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 
 import plaid
@@ -27,6 +27,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import Account, Item, Liability, RecurringStream
+from .streams import tend_undetected
 
 log = logging.getLogger("hench.enrich")
 
@@ -304,6 +305,14 @@ async def refresh_recurring(
             raise
         return 0
 
+    before = set(
+        (
+            await session.scalars(
+                select(RecurringStream.stream_id).where(RecurringStream.item_id == item.item_id)
+            )
+        ).all()
+    )
+    detected: set[str] = set()
     data = resp.to_dict()
     n = 0
     for direction, key in (("inflow", "inflow_streams"), ("outflow", "outflow_streams")):
@@ -315,7 +324,9 @@ async def refresh_recurring(
                 set_={k: getattr(stmt.excluded, k) for k in values if k != "stream_id"},
             )
             await session.execute(stmt)
+            detected.add(values["stream_id"])
             n += 1
+    await tend_undetected(session, item.item_id, detected, before, date.today())
 
     log.info("refreshed recurring item=%s streams=%d", item.item_id, n)
     return n
