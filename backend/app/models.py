@@ -173,6 +173,9 @@ class Account(Owned, Base):
         Money, default=Decimal("0"), server_default="0", nullable=False
     )
     reserved_since: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # From this payday on, payroll sends save_per_paycheck straight here, so
+    # it never passes through checking. Null: it is moved over by hand.
+    save_deposit_since: Mapped[date | None] = mapped_column(Date, nullable=True)
     # Credit and loan accounts: the APR to use in place of Plaid's, for a loan
     # Plaid reports no rate for, or a card whose rate it has wrong.
     apr_override: Mapped[Decimal | None] = mapped_column(Rate, nullable=True)

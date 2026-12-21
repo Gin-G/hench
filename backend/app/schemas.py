@@ -127,6 +127,9 @@ class AccountUpdate(BaseModel):
     # Bank accounts other than checking: moved in from checking each payday on
     # top of its bills. Null or 0 stops adding; what is reserved stays so.
     save_per_paycheck: Decimal | None = Field(default=None, ge=0)
+    # The first payday payroll sends that amount straight there. Null: it is
+    # moved from checking by hand.
+    save_deposit_since: date | None = None
     # What is set aside there so far, corrected by hand (after spending it, say).
     reserved: Decimal | None = Field(default=None, ge=0)
     # Credit and loan accounts only: the bank account that pays them. Null
@@ -521,6 +524,7 @@ class LedgerAccount(BaseModel):
     # from it, and what is added each payday (models.Account.save_per_paycheck).
     reserved: Decimal = Decimal("0")
     save_per_paycheck: Decimal | None = None
+    save_deposit_since: date | None = None
 
 
 class LedgerEntry(BaseModel):
@@ -528,7 +532,7 @@ class LedgerEntry(BaseModel):
     # "earmark" is checking money set aside on a payday and moved to the
     # savings (or other) account a later bill is drawn from — see
     # services.ledger._earmarks. "save" is the set amount moved there each
-    # payday on top of that.
+    # payday on top of that; with no from_key, payroll sent it there itself.
     kind: Literal["payment", "paycheck", "transfer", "earmark", "save"]
     name: str
     amount: Decimal | None = None

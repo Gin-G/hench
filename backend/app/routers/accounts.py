@@ -93,16 +93,23 @@ async def update_account(
         account.nickname = (body.nickname or "").strip() or None
     if changes.get("in_plan") is not None:
         account.in_plan = body.in_plan
-    if "save_per_paycheck" in changes or changes.get("reserved") is not None:
+    if "save_per_paycheck" in changes or "save_deposit_since" in changes or (
+        changes.get("reserved") is not None
+    ):
         if account.type != "depository" or account.subtype == "checking":
             raise HTTPException(
                 status_code=422, detail="Set savings aside in a bank account other than checking"
             )
-        # Settle what has built up at the old amount before changing it.
-        account.reserved_base = (
-            body.reserved if body.reserved is not None else await reserved_in(session, account)
-        )
-        account.reserved_since = date.today()
+        if "save_deposit_since" in changes:
+            account.save_deposit_since = body.save_deposit_since
+        if "save_per_paycheck" in changes or body.reserved is not None:
+            # Settle what has built up at the old amount before changing it.
+            account.reserved_base = (
+                body.reserved
+                if body.reserved is not None
+                else await reserved_in(session, account)
+            )
+            account.reserved_since = date.today()
         if "save_per_paycheck" in changes:
             account.save_per_paycheck = body.save_per_paycheck or None
     if "pay_from_account_id" in changes:

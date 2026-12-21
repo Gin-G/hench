@@ -66,6 +66,7 @@ liabilities populate immediately on link.
 - [ ] Verify the Plaid-Verification JWT on the webhook, which is currently unchecked
 - [x] Flag a bank connection as broken when a sync hits ITEM_LOGIN_REQUIRED (not only from the blocked webhook), and show a red Fix button that repairs it in update mode
 - [x] Merge a bank linked again from scratch into its old Item, so a re-link does not double every account, paycheck and payment (`python -m app.cli merge` for one already doubled)
+- [x] Let payroll send the payday savings straight to the savings account, from a set first split paycheck
 - [x] Put a set amount into savings every payday on top of the bills paid from it, kept back from those bills as it builds up
 - [x] Keep recurring payments the new connection has not detected yet when a bank is re-linked, follow them from transactions, and let Plaid's own stream take over once it finds them
 - [x] Fix sync_all error handling, which leaves the session in pending-rollback so one bad Item fails the rest

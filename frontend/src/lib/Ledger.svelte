@@ -48,6 +48,8 @@
     (ledger?.accounts ?? []).filter((a) => a.kind === "cash" && a.key !== "checking")
   );
 
+  let nextPayday = $derived(ledger?.paychecks?.[0]?.date ?? ledger?.start);
+
   function saveSavings(ev, a) {
     ev.preventDefault();
     const form = new FormData(ev.currentTarget);
@@ -56,6 +58,8 @@
     const reserved = String(form.get("reserved") || "0");
     if (Number(per) !== Number(a.save_per_paycheck ?? 0)) changes.save_per_paycheck = per;
     if (Number(reserved) !== Number(a.reserved)) changes.reserved = reserved;
+    const since = form.get("direct") ? String(form.get("since") || "") || nextPayday : null;
+    if (since !== (a.save_deposit_since ?? null)) changes.save_deposit_since = since;
     if (Object.keys(changes).length) onAct(() => api.updateAccount(a.key, changes));
   }
 
@@ -130,20 +134,24 @@
       <summary>
         Extra savings
         {#each savingsBooks.filter((a) => a.save_per_paycheck) as a (a.key)}
-          <span class="muted">· {fmtMoney(a.save_per_paycheck)} per paycheck to {a.name}</span>
+          <span class="muted">· {fmtMoney(a.save_per_paycheck)} per paycheck to {a.name}{#if a.save_deposit_since}, by direct deposit{#if a.save_deposit_since > ledger.start}&nbsp;from {fmtDate(a.save_deposit_since)}{/if}{/if}</span>
         {/each}
       </summary>
       <p class="muted">
         Moved from checking every payday, on top of what the bills paid from
         the account need. What builds up is kept back from those bills and from
-        extra debt payments. If you spend some, correct "set aside so far".
+        extra debt payments. With direct deposit, payroll sends it there
+        itself: it skips checking, and your checking paychecks are planned
+        that much smaller from the first split one. If you spend some, correct "set aside so far".
       </p>
       {#each savingsBooks as a (a.key)}
-        {#key `${a.save_per_paycheck}-${a.reserved}`}
+        {#key `${a.save_per_paycheck}-${a.reserved}-${a.save_deposit_since}`}
           <form class="save" onsubmit={(ev) => saveSavings(ev, a)}>
             <strong>{a.name}</strong>
             <label>Per paycheck <input name="per" type="number" min="0" step="0.01" value={a.save_per_paycheck ?? ""} placeholder="0" /></label>
             <label>Set aside so far <input name="reserved" type="number" min="0" step="0.01" value={a.reserved} /></label>
+            <label class="direct"><input name="direct" type="checkbox" checked={!!a.save_deposit_since} /> Direct deposit</label>
+            <label class="since">First split paycheck <input name="since" type="date" value={a.save_deposit_since ?? nextPayday} /></label>
             <button type="submit" class="small primary">Save</button>
           </form>
         {/key}
@@ -210,7 +218,7 @@
                 {#if e.kind === "paycheck"}<span class="tag">paycheck</span>{/if}
                 {#if e.kind === "transfer"}<span class="tag" title="Detected by Plaid from past transfers">transfer in</span>{/if}
                 {#if e.kind === "earmark"}<span class="tag earmark-tag" title="Set aside from checking on this payday and moved across before the bill is due. Only what that account cannot already cover.">earmarked · move to {e.to_name}</span>{/if}
-                {#if e.kind === "save"}<span class="tag earmark-tag" title="On top of what the bills paid from that account need, and kept back from them.">savings · move to {e.to_name}</span>{/if}
+                {#if e.kind === "save"}<span class="tag earmark-tag" title="On top of what the bills paid from that account need, and kept back from them.">savings · {e.from_key ? "move" : "direct deposit"} to {e.to_name}</span>{/if}
                 {#if p?.synced_from}<span class="tag synced" title="Read from the biller's site">portal</span>{/if}
                 {#if p?.source === "card"}<span class="tag">card</span>{/if}
                 {#if p?.source === "recurring"}<span class="tag" title="Detected by Plaid from past payments">detected</span>{/if}
@@ -250,7 +258,7 @@
                 {/if}
               </span>
             </td>
-            <td class="num amt" class:in={e.kind === "paycheck" || e.kind === "transfer"}>
+            <td class="num amt" class:in={e.kind === "paycheck" || e.kind === "transfer" || (e.kind === "save" && !e.from_key)}>
               {#if canChoose(p) && choosing === i}
                 <form class="choose" onsubmit={(ev) => { ev.preventDefault(); saveChoice(p, choice); }}>
                   <input type="number" step="0.01" min="0" bind:value={choice} aria-label="Amount to plan with" />
@@ -266,7 +274,7 @@
                 <button class="pick" title="Set the amount for this payment only" onclick={() => startChoose(p, i)}>
                   {e.amount != null ? fmtMoney(e.amount) : "varies"} ✎
                 </button>
-              {:else if e.amount != null}{e.kind === "paycheck" || e.kind === "transfer" ? "+" : ""}{fmtMoney(e.amount)}{:else}varies{/if}
+              {:else if e.amount != null}{e.kind === "paycheck" || e.kind === "transfer" || (e.kind === "save" && !e.from_key) ? "+" : ""}{fmtMoney(e.amount)}{:else}varies{/if}
               {#if p?.amount_basis && choosing !== i}<span class="basis">{({ minimum: "min", autopay: "autopay", last: "last paid", planned: "planned", average: "avg" })[p.amount_basis]}</span>{/if}
               {#if e.kind === "paycheck" || e.kind === "transfer" || p?.estimated}<span class="basis" title="Projected, not stated">est.</span>{/if}
             </td>
@@ -484,6 +492,15 @@
   .save input {
     width: 7rem;
     text-align: right;
+  }
+  .save input[type="checkbox"] {
+    width: auto;
+  }
+  .save input[type="date"] {
+    width: auto;
+  }
+  .save:not(:has(input[name="direct"]:checked)) .since {
+    display: none;
   }
   .paidnote {
     color: var(--accent);
