@@ -55,6 +55,7 @@ _ACCOUNT_SETTINGS = (
     "save_per_paycheck",
     "reserved_base",
     "reserved_since",
+    "save_deposit_since",
     "apr_override",
     "autopay_amount",
     "payment_hidden",

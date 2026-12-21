@@ -23,7 +23,9 @@ A savings account can also be given a set amount every payday on top of that
 (Account.save_per_paycheck). What has built up from it is reserved: a bill's
 earmark is worked out as if that money were not there, so the savings grow
 rather than making the next earmark smaller. If the transfer was not made,
-the next earmark asks for it. Payments are posted before
+the next earmark asks for it. When payroll sends it there directly
+(Account.save_deposit_since), it arrives as savings without touching
+checking, whose paychecks are that much smaller. Payments are posted before
 money in on the same day — a deposit landing that morning is not a safe
 thing to lean on. The planner reads its low points from here, so the ledger
 and the plan cannot disagree.
@@ -141,6 +143,10 @@ async def _inflows(
             # Money into an account left out of the plan is not the user's.
             continue
         if _is_paycheck(stream):
+            if landing is not None and landing.save_per_paycheck and landing.save_deposit_since:
+                # The savings part of a split paycheck, once Plaid detects it:
+                # _savings already adds it, as savings rather than bill money.
+                continue
             into, fallback = paychecks, "Paycheck"
         elif _is_transfer_in(stream, accounts):
             into, fallback = transfers, "Transfer in"
@@ -172,6 +178,56 @@ async def _inflows(
         sorted(paychecks, key=lambda p: p.date),
         sorted(transfers, key=lambda p: p.date),
     )
+
+
+async def _split_paychecks(
+    session: AsyncSession, accounts: dict[str, Account], paychecks: list[Paycheck]
+) -> None:
+    """Take savings payroll deposits directly out of the checking paychecks.
+
+    Plaid's average still leans on full paychecks for months after the split
+    starts. So a paycheck is what recent split ones came to, once any have
+    landed, and until then the average less the savings.
+    """
+    split = [
+        a
+        for a in accounts.values()
+        if a.in_plan and a.save_per_paycheck and a.save_deposit_since
+    ]
+    if not split:
+        return
+    by_day: dict[date, list[Paycheck]] = {}
+    for p in paychecks:
+        landing = accounts.get(p.account_id or "")
+        if landing is None or landing.subtype == CHECKING:
+            by_day.setdefault(p.date, []).append(p)
+    for on, same_day in by_day.items():
+        active = [a for a in split if a.save_deposit_since <= on]
+        if not active:
+            continue
+        # The savings come once a payday, so out of one paycheck: the main one.
+        p = max(same_day, key=lambda p: p.amount)
+        stream = await session.get(RecurringStream, p.stream_id)
+        name = clean_name(stream.description or "").lower()
+        landed = [
+            -amount
+            for amount, txn_name in (
+                await session.execute(
+                    select(Transaction.amount, Transaction.name)
+                    .where(
+                        Transaction.account_id == p.account_id,
+                        Transaction.amount < 0,
+                        Transaction.date >= max(a.save_deposit_since for a in active),
+                    )
+                    .order_by(Transaction.date.desc())
+                )
+            ).all()
+            if name and (txn_name or "").lower().startswith(name)
+        ][:3]
+        if landed:
+            p.amount = (sum(landed) / len(landed)).quantize(Decimal("0.01"))
+        else:
+            p.amount = max(p.amount - sum(a.save_per_paycheck for a in active), Decimal("0"))
 
 
 async def reserved_in(session: AsyncSession, account: Account) -> Decimal:
@@ -218,27 +274,30 @@ async def reserved_in(session: AsyncSession, account: Account) -> Decimal:
 def _savings(
     entries: list[tuple[tuple, LedgerEntry]], books: dict[str, "_Book"]
 ) -> list[tuple[tuple, LedgerEntry]]:
-    """The set amount moved to savings on each checking payday, after that
-    day's paycheck and earmarks."""
-    paydays = sorted(
-        {e.date for _, e in entries if e.kind == "paycheck" and e.to_key == CHECKING}
-    )
-    return [
-        (
-            (on, 3),
-            LedgerEntry(
+    """The set amount reaching savings on each checking payday, after that
+    day's paycheck and earmarks: moved from checking, or sent by payroll."""
+    paydays: dict[date, LedgerEntry] = {}
+    for _, e in entries:
+        if e.kind == "paycheck" and e.to_key == CHECKING:
+            if e.date not in paydays or e.amount > paydays[e.date].amount:
+                paydays[e.date] = e
+    out = []
+    for key, book in books.items():
+        a = book.account
+        if not a.save_per_paycheck:
+            continue
+        for on, paycheck in sorted(paydays.items()):
+            direct = a.save_deposit_since is not None and a.save_deposit_since <= on
+            entry = LedgerEntry(
                 date=on,
                 kind="save",
-                name="Extra savings",
-                amount=book.account.save_per_paycheck,
-                from_key=CHECKING,
+                name=f"{paycheck.name} (Savings)" if direct else "Extra savings",
+                amount=a.save_per_paycheck,
+                from_key=None if direct else CHECKING,
                 to_key=key,
-            ),
-        )
-        for key, book in books.items()
-        if book.account.save_per_paycheck
-        for on in paydays
-    ]
+            )
+            out.append(((on, 3), entry))
+    return out
 
 
 class _Book:
@@ -318,6 +377,7 @@ async def build_ledger(session: AsyncSession, today: date, days: int) -> LedgerR
     upcoming = await build_upcoming(session, today, days)
     end = upcoming.end
     paychecks, transfers = await _inflows(session, accounts, today, end)
+    await _split_paychecks(session, accounts, paychecks)
 
     books: dict[str, _Book] = {}
     checking = [
@@ -342,6 +402,7 @@ async def build_ledger(session: AsyncSession, today: date, days: int) -> LedgerR
             book = _Book(a.account_id, account_label(a), "cash", balance_of(a), today)
             book.account.reserved = await reserved_in(session, a)
             book.account.save_per_paycheck = a.save_per_paycheck or None
+            book.account.save_deposit_since = a.save_deposit_since
             books[a.account_id] = book
         elif a.type in _DEBT_TYPES and a.current_balance is not None:
             # Plaid's current balance on a card or loan is what is owed.
