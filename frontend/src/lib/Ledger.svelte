@@ -42,6 +42,23 @@
     onAct(() => api.updateAccount(a.account_id, { in_plan: inPlan }));
   }
 
+  // Savings accounts can take a set amount every payday on top of their bills;
+  // what has built up is kept back from those bills.
+  let savingsBooks = $derived(
+    (ledger?.accounts ?? []).filter((a) => a.kind === "cash" && a.key !== "checking")
+  );
+
+  function saveSavings(ev, a) {
+    ev.preventDefault();
+    const form = new FormData(ev.currentTarget);
+    const changes = {};
+    const per = String(form.get("per") || "0");
+    const reserved = String(form.get("reserved") || "0");
+    if (Number(per) !== Number(a.save_per_paycheck ?? 0)) changes.save_per_paycheck = per;
+    if (Number(reserved) !== Number(a.reserved)) changes.reserved = reserved;
+    if (Object.keys(changes).length) onAct(() => api.updateAccount(a.key, changes));
+  }
+
   // A card or loan payment's amount can be set from its row, to plan with,
   // for that one payment only: the months around it keep their own, and one
   // with none chosen goes at the last amount paid (or autopay). Whether it
@@ -102,9 +119,36 @@
           <span class="muted">
             low {fmtMoney(a.low_point)}{#if a.low_point_date !== ledger.start}, {fmtDate(a.low_point_date)}{/if}
           </span>
+          {#if Number(a.reserved) > 0}<span class="muted">{fmtMoney(a.reserved)} set aside</span>{/if}
         </div>
       {/each}
     </div>
+  {/if}
+
+  {#if savingsBooks.length}
+    <details class="inplan">
+      <summary>
+        Extra savings
+        {#each savingsBooks.filter((a) => a.save_per_paycheck) as a (a.key)}
+          <span class="muted">· {fmtMoney(a.save_per_paycheck)} per paycheck to {a.name}</span>
+        {/each}
+      </summary>
+      <p class="muted">
+        Moved from checking every payday, on top of what the bills paid from
+        the account need. What builds up is kept back from those bills and from
+        extra debt payments. If you spend some, correct "set aside so far".
+      </p>
+      {#each savingsBooks as a (a.key)}
+        {#key `${a.save_per_paycheck}-${a.reserved}`}
+          <form class="save" onsubmit={(ev) => saveSavings(ev, a)}>
+            <strong>{a.name}</strong>
+            <label>Per paycheck <input name="per" type="number" min="0" step="0.01" value={a.save_per_paycheck ?? ""} placeholder="0" /></label>
+            <label>Set aside so far <input name="reserved" type="number" min="0" step="0.01" value={a.reserved} /></label>
+            <button type="submit" class="small primary">Save</button>
+          </form>
+        {/key}
+      {/each}
+    </details>
   {/if}
 
   {#if planAccounts.length}
@@ -155,17 +199,18 @@
       <tbody>
         {#each ledger?.entries ?? [] as e, i (`${e.kind}-${e.payment?.source ?? ""}-${e.payment?.ref_id ?? e.inflow?.stream_id ?? e.name}-${e.date}-${i}`)}
           {@const p = e.payment}
-          <tr class:payday={e.kind === "paycheck"} class:inflow={e.kind === "paycheck" || e.kind === "transfer"} class:earmark={e.kind === "earmark"} class:overdue={p?.overdue} class:paid={p?.paid} class:dup={p?.duplicate_ref_id}>
+          <tr class:payday={e.kind === "paycheck"} class:inflow={e.kind === "paycheck" || e.kind === "transfer"} class:earmark={e.kind === "earmark" || e.kind === "save"} class:overdue={p?.overdue} class:paid={p?.paid} class:dup={p?.duplicate_ref_id}>
             <td class="when">
               <span>{fmtDate(e.date)}</span>
               <span class="rel">{p?.paid ? "paid" : relative(e.date)}</span>
             </td>
             <td class="item">
-              <span class="name">{e.kind === "paycheck" ? "💵 " : e.kind === "transfer" ? "↘ " : e.kind === "earmark" ? "↪ " : ""}{e.name}</span>
+              <span class="name">{e.kind === "paycheck" ? "💵 " : e.kind === "transfer" ? "↘ " : e.kind === "earmark" || e.kind === "save" ? "↪ " : ""}{e.name}</span>
               <span class="tags">
                 {#if e.kind === "paycheck"}<span class="tag">paycheck</span>{/if}
                 {#if e.kind === "transfer"}<span class="tag" title="Detected by Plaid from past transfers">transfer in</span>{/if}
                 {#if e.kind === "earmark"}<span class="tag earmark-tag" title="Set aside from checking on this payday and moved across before the bill is due. Only what that account cannot already cover.">earmarked · move to {e.to_name}</span>{/if}
+                {#if e.kind === "save"}<span class="tag earmark-tag" title="On top of what the bills paid from that account need, and kept back from them.">savings · move to {e.to_name}</span>{/if}
                 {#if p?.synced_from}<span class="tag synced" title="Read from the biller's site">portal</span>{/if}
                 {#if p?.source === "card"}<span class="tag">card</span>{/if}
                 {#if p?.source === "recurring"}<span class="tag" title="Detected by Plaid from past payments">detected</span>{/if}
@@ -428,6 +473,17 @@
     gap: 0.45rem;
     align-items: baseline;
     cursor: pointer;
+  }
+  .save {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem 1rem;
+    margin: 0.4rem 0;
+  }
+  .save input {
+    width: 7rem;
+    text-align: right;
   }
   .paidnote {
     color: var(--accent);

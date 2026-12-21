@@ -150,7 +150,7 @@
         <span class="label">Safe to send to debt now</span>
         <span class="value">{fmtMoney(plan.safe_extra)}</span>
         <span class="sub">
-          The lowest your accounts get together through {fmtDate(plan.horizon)}, on {fmtDate(plan.cash_low_point_date)}, counting every bill and paycheck.
+          The lowest your accounts get together through {fmtDate(plan.horizon)}, on {fmtDate(plan.safe_extra_date)}, counting every bill and paycheck{#if Number(plan.reserved) > 0 || (ledger?.accounts ?? []).some((a) => a.save_per_paycheck)}, with your savings left alone{/if}.
           {#if plan.target_debt}
             Best spent on <strong>{plan.target_debt.name}</strong> ({fmtMoney(plan.target_debt.balance)}): {plan.target_reason}
           {/if}

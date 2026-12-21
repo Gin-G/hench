@@ -52,6 +52,9 @@ log = logging.getLogger("hench.relink")
 _ACCOUNT_SETTINGS = (
     "nickname",
     "in_plan",
+    "save_per_paycheck",
+    "reserved_base",
+    "reserved_since",
     "apr_override",
     "autopay_amount",
     "payment_hidden",

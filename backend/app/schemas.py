@@ -124,6 +124,11 @@ class AccountUpdate(BaseModel):
     nickname: str | None = None
     # False leaves the account out of the plan (see models.Account.in_plan).
     in_plan: bool | None = None
+    # Bank accounts other than checking: moved in from checking each payday on
+    # top of its bills. Null or 0 stops adding; what is reserved stays so.
+    save_per_paycheck: Decimal | None = Field(default=None, ge=0)
+    # What is set aside there so far, corrected by hand (after spending it, say).
+    reserved: Decimal | None = Field(default=None, ge=0)
     # Credit and loan accounts only: the bank account that pays them. Null
     # goes back to checking.
     pay_from_account_id: str | None = None
@@ -426,6 +431,11 @@ class PlanResponse(BaseModel):
     # The most that can go to debt today without a later bill coming up
     # short anywhere: the combined low point, floored at zero.
     safe_extra: Decimal
+    # The day the balances behind safe_extra are at their lowest.
+    safe_extra_date: date
+    # Savings set aside (now, before what coming paydays add), which
+    # safe_extra leaves alone.
+    reserved: Decimal = Decimal("0")
     # Savings and other bank accounts that bills are drawn from, each
     # projected over the same lookahead. A negative low point there is money
     # to move over from checking before that date.
@@ -507,14 +517,19 @@ class LedgerAccount(BaseModel):
     # Cash accounts: the lowest the balance reaches, and when.
     low_point: Decimal | None = None
     low_point_date: date | None = None
+    # Bank accounts other than checking: savings kept back from the bills drawn
+    # from it, and what is added each payday (models.Account.save_per_paycheck).
+    reserved: Decimal = Decimal("0")
+    save_per_paycheck: Decimal | None = None
 
 
 class LedgerEntry(BaseModel):
     date: date
     # "earmark" is checking money set aside on a payday and moved to the
     # savings (or other) account a later bill is drawn from — see
-    # services.ledger._earmarks.
-    kind: Literal["payment", "paycheck", "transfer", "earmark"]
+    # services.ledger._earmarks. "save" is the set amount moved there each
+    # payday on top of that.
+    kind: Literal["payment", "paycheck", "transfer", "earmark", "save"]
     name: str
     amount: Decimal | None = None
     # Exactly one of these, by kind.

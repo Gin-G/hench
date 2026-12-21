@@ -3,7 +3,7 @@
 These are the read side of what services.enrich snapshots during sync, plus
 the edits the user makes on top of Plaid's data: account nicknames, which
 bank account pays a card or loan, its rate and any promo, the amount
-chosen for one of its payments, and hiding a detected stream. Sync never
+chosen for one of its payments, savings set aside each payday, and hiding a detected stream. Sync never
 writes any of them. Combining them into a dated timeline is services.bills' job, not this router's.
 """
 from __future__ import annotations
@@ -25,6 +25,7 @@ from ..schemas import (
     RecurringStreamUpdate,
 )
 from ..services.bills import plan_drift
+from ..services.ledger import reserved_in
 
 router = APIRouter(tags=["accounts"])
 
@@ -92,6 +93,18 @@ async def update_account(
         account.nickname = (body.nickname or "").strip() or None
     if changes.get("in_plan") is not None:
         account.in_plan = body.in_plan
+    if "save_per_paycheck" in changes or changes.get("reserved") is not None:
+        if account.type != "depository" or account.subtype == "checking":
+            raise HTTPException(
+                status_code=422, detail="Set savings aside in a bank account other than checking"
+            )
+        # Settle what has built up at the old amount before changing it.
+        account.reserved_base = (
+            body.reserved if body.reserved is not None else await reserved_in(session, account)
+        )
+        account.reserved_since = date.today()
+        if "save_per_paycheck" in changes:
+            account.save_per_paycheck = body.save_per_paycheck or None
     if "pay_from_account_id" in changes:
         source_id = body.pay_from_account_id
         if source_id is not None:
