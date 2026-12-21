@@ -12,6 +12,7 @@ every account, paycheck and payment at that bank shows up twice.
 * the user's own settings move over: nicknames, in-plan, rates, autopay,
   promos, pay-from choices, hidden or tagged recurring streams, planned
   payments, category overrides;
+* recurring streams the new Item has not detected are kept (services.streams);
 * history older than the new Item's moves onto the new accounts; where both
   Items carry the same transaction, the new copy is kept;
 * the old Item and anything left on it are deleted.
@@ -27,6 +28,7 @@ from __future__ import annotations
 import logging
 from collections import defaultdict
 from dataclasses import dataclass, field
+from datetime import date
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -42,6 +44,7 @@ from ..models import (
     RecurringStream,
     Transaction,
 )
+from .streams import follow_transactions, hand_over, has_settings, take_partner
 
 log = logging.getLogger("hench.relink")
 
@@ -57,7 +60,6 @@ _ACCOUNT_SETTINGS = (
     "promo_balance",
     "promo_deferred_interest",
 )
-_STREAM_SETTINGS = ("hidden", "not_duplicate", "commitment")
 
 
 @dataclass
@@ -72,9 +74,8 @@ class MergeReport:
     overlap_kept: int = 0
     streams_carried: int = 0
     overrides_carried: int = 0
-    # Streams the user had hidden or tagged that the new Item does not have
-    # (yet: Plaid finds streams from the history it holds).
-    streams_lost: list[str] = field(default_factory=list)
+    # Active streams the new Item has not detected (yet), kept from the old.
+    streams_kept: list[str] = field(default_factory=list)
 
     def __str__(self) -> str:
         return (
@@ -85,7 +86,7 @@ class MergeReport:
             f"overlap kept (only on old)={self.overlap_kept} "
             f"stream settings carried={self.streams_carried} "
             f"overrides carried={self.overrides_carried} "
-            f"stream settings with no new stream={self.streams_lost}"
+            f"streams kept, not on new={self.streams_kept}"
         )
 
 
@@ -183,42 +184,33 @@ async def merge_items(
             else:
                 plan.account_id = new_id
 
-    # --- Recurring streams: carry the user's choices -------------------------
-    new_streams: dict[tuple, list[RecurringStream]] = defaultdict(list)
-    for s in (
-        await session.scalars(select(RecurringStream).where(RecurringStream.item_id == new_item_id))
-    ).all():
-        new_streams[(s.account_id, s.direction, _key(s.description))].append(s)
+    # --- Recurring streams ----------------------------------------------------
+    # Where the new Item has the same stream, it takes over the user's choices.
+    # Where it does not, the old one is kept: Plaid finds streams from the few
+    # months the new Item holds, and a real payment must not leave the plan
+    # just because it has not been found again yet.
+    new_streams = list(
+        (
+            await session.scalars(
+                select(RecurringStream).where(RecurringStream.item_id == new_item_id)
+            )
+        ).all()
+    )
+    kept: list[str] = []
     for s in (
         await session.scalars(select(RecurringStream).where(RecurringStream.item_id == old_item_id))
     ).all():
         if s.account_id not in remap:
             continue
-        matches = new_streams.get((remap[s.account_id], s.direction, _key(s.description)), [])
-        if not matches:
-            if any(getattr(s, c) not in (None, False) for c in _STREAM_SETTINGS):
-                report.streams_lost.append(s.description or s.stream_id)
-            continue
-        # Each new stream stands for one old one (two GreenSky loans, say).
-        partner = matches.pop(0)
-        if any(getattr(s, c) not in (None, False) for c in _STREAM_SETTINGS):
-            for c in _STREAM_SETTINGS:
-                setattr(partner, c, getattr(s, c))
-            report.streams_carried += 1
-        taken = set(
-            (
-                await session.scalars(
-                    select(PlannedPayment.due_date).where(PlannedPayment.stream_id == partner.stream_id)
-                )
-            ).all()
-        )
-        for plan in (
-            await session.scalars(select(PlannedPayment).where(PlannedPayment.stream_id == s.stream_id))
-        ).all():
-            if plan.due_date in taken:
-                await session.delete(plan)
-            else:
-                plan.stream_id = partner.stream_id
+        partner = take_partner(s, remap[s.account_id], new_streams)
+        if partner is not None:
+            report.streams_carried += has_settings(s)
+            await hand_over(session, s, partner)
+        elif s.is_active:
+            s.account_id = remap[s.account_id]
+            s.item_id = new_item_id
+            kept.append(s.stream_id)
+            report.streams_kept.append(s.description or s.stream_id)
     await session.flush()
 
     # --- Transactions -------------------------------------------------------
@@ -326,6 +318,11 @@ async def merge_items(
     await session.flush()
     session.expunge_all()
     await session.execute(delete(Item).where(Item.item_id == old_item_id))
+    # Point the kept streams at the transactions as they now stand.
+    for stream in (
+        await session.scalars(select(RecurringStream).where(RecurringStream.stream_id.in_(kept)))
+    ).all():
+        await follow_transactions(session, stream, date.today())
     await session.flush()
     log.info("%s", report)
     return report
