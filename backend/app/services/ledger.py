@@ -17,7 +17,13 @@ A bill drawn from savings (say) is assumed funded from checking: whatever
 savings cannot cover from its own balance is earmarked out of checking on
 the last checking payday before the bill is due, and moved across. So a
 savings account never reads as short when the money is simply waiting to be
-moved, and checking shows that money as spoken for from the day it lands. Payments are posted before
+moved, and checking shows that money as spoken for from the day it lands.
+
+A savings account can also be given a set amount every payday on top of that
+(Account.save_per_paycheck). What has built up from it is reserved: a bill's
+earmark is worked out as if that money were not there, so the savings grow
+rather than making the next earmark smaller. If the transfer was not made,
+the next earmark asks for it. Payments are posted before
 money in on the same day — a deposit landing that morning is not a safe
 thing to lean on. The planner reads its low points from here, so the ledger
 and the plan cannot disagree.
@@ -168,6 +174,73 @@ async def _inflows(
     )
 
 
+async def reserved_in(session: AsyncSession, account: Account) -> Decimal:
+    """Savings set aside in an account so far, which its bills may not use."""
+    if not account.save_per_paycheck or account.reserved_since is None:
+        return account.reserved_base
+    streams = (
+        await session.scalars(
+            select(RecurringStream).where(
+                RecurringStream.direction == "inflow", RecurringStream.hidden.is_(False)
+            )
+        )
+    ).all()
+    checking = set(
+        (
+            await session.scalars(
+                select(Account.account_id).where(
+                    Account.type == "depository",
+                    Account.subtype == CHECKING,
+                    Account.in_plan.is_(True),
+                )
+            )
+        ).all()
+    )
+    names = {
+        clean_name(s.description or "").lower()
+        for s in streams
+        if _is_paycheck(s) and s.account_id in checking
+    } - {""}
+    landed = (
+        await session.execute(
+            select(Transaction.date, Transaction.name).where(
+                Transaction.account_id.in_(checking),
+                Transaction.amount < 0,
+                Transaction.date > account.reserved_since,
+            )
+        )
+    ).all()
+    # By day, as the ledger adds it: two paychecks on one day are one payday.
+    paydays = {on for on, name in landed if name and name.lower().startswith(tuple(names))}
+    return account.reserved_base + account.save_per_paycheck * len(paydays)
+
+
+def _savings(
+    entries: list[tuple[tuple, LedgerEntry]], books: dict[str, "_Book"]
+) -> list[tuple[tuple, LedgerEntry]]:
+    """The set amount moved to savings on each checking payday, after that
+    day's paycheck and earmarks."""
+    paydays = sorted(
+        {e.date for _, e in entries if e.kind == "paycheck" and e.to_key == CHECKING}
+    )
+    return [
+        (
+            (on, 3),
+            LedgerEntry(
+                date=on,
+                kind="save",
+                name="Extra savings",
+                amount=book.account.save_per_paycheck,
+                from_key=CHECKING,
+                to_key=key,
+            ),
+        )
+        for key, book in books.items()
+        if book.account.save_per_paycheck
+        for on in paydays
+    ]
+
+
 class _Book:
     def __init__(self, key: str, name: str, kind: str, start: Decimal, today: date):
         self.account = LedgerAccount(
@@ -206,7 +279,8 @@ def _earmarks(
     for key, book in books.items():
         if book.account.kind != "cash" or key == CHECKING:
             continue
-        balance = book.account.start_balance
+        # Reserved savings are not there for bills to use.
+        balance = book.account.start_balance - book.account.reserved
         own = sorted(
             ((k, e) for k, e in entries if key in (e.from_key, e.to_key)),
             key=lambda ke: ke[0],
@@ -265,7 +339,10 @@ async def build_ledger(session: AsyncSession, today: date, days: int) -> LedgerR
         if not a.in_plan:
             continue
         if a.type == "depository" and a.subtype != "checking" and balance_of(a) is not None:
-            books[a.account_id] = _Book(a.account_id, account_label(a), "cash", balance_of(a), today)
+            book = _Book(a.account_id, account_label(a), "cash", balance_of(a), today)
+            book.account.reserved = await reserved_in(session, a)
+            book.account.save_per_paycheck = a.save_per_paycheck or None
+            books[a.account_id] = book
         elif a.type in _DEBT_TYPES and a.current_balance is not None:
             # Plaid's current balance on a card or loan is what is owed.
             books[a.account_id] = _Book(
@@ -313,7 +390,9 @@ async def build_ledger(session: AsyncSession, today: date, days: int) -> LedgerR
                 to_key=cash_key(c.account_id),
             )
             entries.append(((c.date, 1), entry))
+    # Earmarks first, so they do not see the extra savings as bill money.
     entries += _earmarks(entries, books, today)
+    entries += _savings(entries, books)
     entries.sort(key=lambda e: e[0])
 
     out = []

@@ -163,6 +163,16 @@ class Account(Owned, Base):
     # while it stays linked and in cash flow. Set from the UI; sync never
     # writes it. For a spouse's own account, say.
     in_plan: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Bank accounts other than checking: an amount moved in from checking on
+    # every payday, on top of what the bills drawn from the account need. It
+    # builds up as a reserve those bills may not use: reserved_base, plus one
+    # amount per paycheck landed after reserved_since (services.ledger).
+    # Set from the UI; sync never writes them.
+    save_per_paycheck: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    reserved_base: Mapped[Decimal] = mapped_column(
+        Money, default=Decimal("0"), server_default="0", nullable=False
+    )
+    reserved_since: Mapped[date | None] = mapped_column(Date, nullable=True)
     # Credit and loan accounts: the APR to use in place of Plaid's, for a loan
     # Plaid reports no rate for, or a card whose rate it has wrong.
     apr_override: Mapped[Decimal | None] = mapped_column(Rate, nullable=True)

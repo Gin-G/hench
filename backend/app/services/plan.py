@@ -151,6 +151,10 @@ async def build_plan(session: AsyncSession, today: date) -> PlanResponse:
         (b.start_balance for b in ledger.accounts if b.kind == "cash"), ZERO
     )
     cash_low_date = today
+    # The same walk with savings set aside counted as gone, both what is
+    # there and what each payday adds: that money is not for debt.
+    reserved = sum((b.reserved for b in ledger.accounts), ZERO)
+    spare, spare_date = running - reserved, today
     for e in ledger.entries:
         if e.date > horizon:
             break
@@ -160,6 +164,10 @@ async def build_plan(session: AsyncSession, today: date) -> PlanResponse:
         ):
             if key in cash_keys and before is not None and after is not None:
                 running += after - before
+        if e.kind == "save":
+            reserved += e.amount
+        if running - reserved < spare:
+            spare, spare_date = running - reserved, e.date
         if running < cash_low:
             cash_low, cash_low_date = running, e.date
 
@@ -182,7 +190,9 @@ async def build_plan(session: AsyncSession, today: date) -> PlanResponse:
         low_point_date=low_date,
         cash_low_point=cash_low,
         cash_low_point_date=cash_low_date,
-        safe_extra=max(cash_low, ZERO),
+        safe_extra=max(spare, ZERO),
+        safe_extra_date=spare_date,
+        reserved=sum((b.reserved for b in ledger.accounts), ZERO),
         funding_accounts=funding,
         target_debt=debts.target,
         target_reason=debts.target_reason,
