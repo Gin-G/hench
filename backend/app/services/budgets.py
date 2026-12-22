@@ -1,4 +1,4 @@
-"""Monthly budgets, and an alert for every charge against one.
+"""Monthly budgets, and an alert as each one fills up.
 
 A budget limits one spending group or one item in it, as the cash-flow chart
 names them, for the calendar month. What counts is what the chart counts:
@@ -6,11 +6,11 @@ spending from the user's own accounts, moves between them left out. Refunds
 are not netted off, as they are not on the chart; pending charges count, so
 a budget is current the moment a card is swiped.
 
-After each sync, every charge not looked at before that falls in this month
-and under a budget is pushed to the user's ntfy topic, one notification per
-budget, with what is left of it. Everything new is then remembered as seen,
-budgeted or not, so a budget set up mid-month starts quiet; a charge whose
-push failed is not, so the next sync tries again.
+After each sync, a budget that has reached another of LEVELS is pushed to the
+user's ntfy topic: one notification for the highest level reached, however
+many were passed. The level told is kept on the budget with its month, so
+each goes out once a month; a failed push is not kept, so the next sync tries
+again.
 """
 from __future__ import annotations
 
@@ -21,12 +21,11 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from ..config import get_settings
-from ..models import Account, AlertedTransaction, Budget, Transaction, User
+from ..models import Account, Budget, Transaction, User
 from ..schemas import (
     AlertSettings,
     BudgetCharge,
@@ -47,8 +46,8 @@ CENT = Decimal("0.01")
 # Own-account transfers are paired across a few days; load that much before
 # the month so one straddling its start is still recognised.
 _PAIR_SLACK = timedelta(days=10)
-# Lines of charges in one notification before the rest are summarised.
-_MAX_LINES = 4
+# Percent of a budget spent that is worth a notification.
+LEVELS = (50, 75, 85, 90, 95, 100, 125, 150, 200)
 
 
 def _month_start(d: date) -> date:
@@ -192,92 +191,77 @@ async def build_budgets(session: AsyncSession, user: User, today: date) -> Budge
 
 
 def _money(x: Decimal) -> str:
-    return f"${x:,.2f}"
+    """Whole dollars, or cents when there is less than one."""
+    return f"${x:,.2f}" if ZERO < x < 1 else f"${x:,.0f}"
 
 
-def _message(
-    b: Budget, new: list[Transaction], spent: Decimal, today: date
-) -> tuple[str, str, int, list[str]]:
-    """Title, body, priority and tags for the charges just made against b."""
-    left = b.amount - spent
-    name = budget_name(b)
-    lines = [
-        f"{_label(t)} {_money(Decimal(t.amount))}" + (" (pending)" if t.pending else "")
-        for t in new[:_MAX_LINES]
-    ]
-    if len(new) > _MAX_LINES:
-        rest = sum((Decimal(t.amount) for t in new[_MAX_LINES:]), ZERO)
-        lines.append(f"+{len(new) - _MAX_LINES} more, {_money(rest)}")
-    days_left = calendar.monthrange(today.year, today.month)[1] - today.day
-    month = today.strftime("%B")
-    lines.append(
-        f"{_money(spent)} of {_money(b.amount)} spent in {month}"
-        f" · {days_left} day{'s' if days_left != 1 else ''} left"
-    )
-    pct = spent / b.amount if b.amount else Decimal(1)
+def level_reached(spent: Decimal, amount: Decimal) -> int:
+    """The highest of LEVELS that spending has reached, 0 below the first."""
+    return max((n for n in LEVELS if spent * 100 >= amount * n), default=0)
+
+
+def message(name: str, spent: Decimal, amount: Decimal, today: date) -> tuple[str, str, int, list[str]]:
+    """Title, body, priority and tags for a budget that reached a level."""
+    pct = int(spent * 100 / amount)
+    days = calendar.monthrange(today.year, today.month)[1] - today.day
+    to_go = f"{days} day{'' if days == 1 else 's'} to go" if days else "today the last day"
+    left = amount - spent
     if left < 0:
-        return f"{name}: over by {_money(-left)}", "\n".join(lines), 4, ["rotating_light"]
-    if pct >= Decimal("0.8"):
-        return f"{name}: {_money(left)} left", "\n".join(lines), 4, ["warning"]
-    return f"{name}: {_money(left)} left", "\n".join(lines), 3, ["moneybag"]
+        money, priority, tag = f"{_money(-left)} over", 4, "rotating_light"
+    else:
+        money, priority, tag = f"{_money(left)} left", 4 if pct >= 85 else 3, "warning" if pct >= 85 else "moneybag"
+    return (
+        f"{name}: {pct}% spent",
+        f"{name} spending is at {pct}% for the month, {money} with {to_go}.",
+        priority,
+        [tag],
+    )
 
 
-async def alert_new_charges(session: AsyncSession, user: User, today: date) -> int:
-    """Push the charges since the last sync against each budget; returns how
-    many notifications went out. Runs in the user's scope; the caller commits."""
-    candidates = (
-        await session.execute(
-            select(Transaction.transaction_id, Transaction.pending_transaction_id).where(
-                Transaction.transaction_id.not_in(select(AlertedTransaction.transaction_id))
-            )
-        )
-    ).all()
-    if not candidates:
+async def _spent(session: AsyncSession, budgets: list[Budget], today: date) -> dict[int, Decimal]:
+    """What has gone against each budget this month, by budget id."""
+    this_month = await _spending(session, _month_start(today), today)
+    return {
+        b.id: sum((Decimal(t.amount) for t, k in this_month if _matches(b, k)), ZERO) for b in budgets
+    }
+
+
+async def mark_level(session: AsyncSession, budget: Budget, today: date) -> None:
+    """Take a budget just added or changed as told about where it stands: the
+    page shows that, so only the next level up is news."""
+    spent = (await _spent(session, [budget], today))[budget.id]
+    budget.alerted_month = _month_start(today)
+    budget.alerted_pct = level_reached(spent, budget.amount)
+
+
+async def alert_levels(session: AsyncSession, user: User, today: date) -> int:
+    """Push each budget that has reached a new level since it was last looked
+    at; returns how many went out. Runs in the user's scope; the caller
+    commits. With alerts off the levels are still kept, so turning them on
+    does not bring a backlog."""
+    budgets = (await session.scalars(select(Budget).order_by(Budget.id))).all()
+    if not budgets:
         return 0
-    new_ids = {tid for tid, _ in candidates}
-    # A posted charge whose pending one was seen is not new.
-    replaced = {p for _, p in candidates if p}
-    seen_pending = set(
-        (
-            await session.scalars(
-                select(AlertedTransaction.transaction_id).where(
-                    AlertedTransaction.transaction_id.in_(replaced)
-                )
-            )
-        ).all()
-    ) if replaced else set()
-
-    failed: set[str] = set()
+    on = user.alerts_enabled and notify.available()
+    app = get_settings().app_url
+    click = f"{app.rstrip('/')}/?view=budgets" if app else None
+    month = _month_start(today)
+    spent = await _spent(session, budgets, today)
     sent = 0
-    budgets = (await session.scalars(select(Budget))).all()
-    if budgets and user.alerts_enabled and notify.available():
-        this_month = await _spending(session, _month_start(today), today)
-        click = (get_settings().app_url.rstrip("/") + "/?view=budgets") if get_settings().app_url else None
-        for b in budgets:
-            mine = [(t, k) for t, k in this_month if _matches(b, k)]
-            new = [
-                t
-                for t, _ in mine
-                if t.transaction_id in new_ids and t.pending_transaction_id not in seen_pending
-            ]
-            if not new:
-                continue
-            new.sort(key=lambda t: (t.date, t.transaction_id))
-            spent = sum((Decimal(t.amount) for t, _ in mine), ZERO)
-            title, body, priority, tags = _message(b, new, spent, today)
+    for b in budgets:
+        told = b.alerted_pct if b.alerted_month == month else 0
+        level = level_reached(spent[b.id], b.amount)
+        if level <= told:
+            continue
+        if on:
+            title, body, priority, tags = message(budget_name(b), spent[b.id], b.amount, today)
             try:
                 await notify.send(user, title, body, priority=priority, tags=tags, click=click)
                 sent += 1
             except notify.NotifyError:
+                # Not marked, so the next check tries again.
                 log.exception("budget alert for user=%s budget=%s failed", user.id, b.id)
-                failed.update(t.transaction_id for t in new)
-
-    done = new_ids - failed
-    if done:
-        await session.execute(
-            pg_insert(AlertedTransaction)
-            .values([{"user_id": user.id, "transaction_id": tid} for tid in done])
-            .on_conflict_do_nothing()
-        )
-    log.info("budget alerts user=%s: %d new charges, %d sent", user.id, len(new_ids), sent)
+                continue
+        b.alerted_month, b.alerted_pct = month, level
+    log.info("budget alerts user=%s: %d budgets, %d sent", user.id, len(budgets), sent)
     return sent

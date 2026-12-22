@@ -60,17 +60,18 @@ class PaidStreams(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.paid([t]), {"loan"})
 
 
-def card(minimum="70", last="30", balance="2000", due=date(2027, 1, 11), autopay=None):
+def card(minimum="70", last="30", balance="2000", due=date(2027, 1, 11), autopay=None,
+         full=False, statement=None):
     return NS(
         account_id="card", payment_hidden=False, current_balance=D(balance),
-        autopay_amount=autopay, nickname="Card", pay_from_account_id=None,
+        autopay_amount=autopay, autopay_full=full, nickname="Card", pay_from_account_id=None,
         item=NS(institution_name="Bank"),
         liability=NS(
             minimum_payment_amount=None if minimum is None else D(minimum),
             next_payment_due_date=due, is_overdue=False,
             last_statement_issue_date=date(2026, 12, 14),
             last_payment_amount=D(last), last_payment_date=date(2026, 12, 11),
-            last_statement_balance=D(balance),
+            last_statement_balance=D(statement or balance),
         ),
     )
 
@@ -97,6 +98,23 @@ class CardPayments(unittest.TestCase):
         plans = {"card": [(date(2027, 3, 11), D("200"))]}
         rows = self.rows(card(minimum="0", last="0"), plans)
         self.assertIn((date(2027, 3, 11), D("200"), "planned"), rows)
+
+    def test_full_statement_then_the_rest_next_month(self):
+        self.assertEqual(
+            self.rows(card(full=True, statement="300", balance="900")),
+            [(date(2027, 1, 11), D("300"), "statement"), (date(2027, 2, 11), D("600"), "statement")],
+        )
+
+    def test_full_statement_already_paid(self):
+        rows = self.rows(card(full=True, statement="300", balance="600", due=date(2026, 12, 18)))
+        self.assertEqual(rows, [(date(2027, 1, 18), D("600"), "statement")])
+
+    def test_full_statement_partly_paid(self):
+        # 100 of the 300 is paid, and gone from the balance too.
+        account = card(full=True, statement="300", balance="200")
+        credits = {"card": [(date(2026, 12, 20), D("100"))]}
+        out = _card_payments({"card": account}, TODAY, date(2027, 3, 21), credits)
+        self.assertEqual([(p.amount, p.paid) for p in out], [(D("200"), False)])
 
     def test_no_known_amount_projects_nothing_ahead(self):
         self.assertEqual(len(self.rows(card(minimum=None, last="0"))), 1)

@@ -22,11 +22,14 @@ from ..schemas import (
     LedgerResponse,
     MarkPaidRequest,
     PlanResponse,
+    RoadmapIn,
+    RoadmapResponse,
     UpcomingResponse,
 )
 from ..services.bills import build_debts, build_upcoming, effective_due
 from ..services.ledger import build_ledger
 from ..services.plan import build_plan
+from ..services.roadmap import build_roadmap
 from ..services.schedule import advance
 
 router = APIRouter(tags=["bills"])
@@ -186,3 +189,16 @@ async def debts(session: AsyncSession = Depends(get_session)) -> DebtsResponse:
 async def plan(session: AsyncSession = Depends(get_session)) -> PlanResponse:
     """Checking balance less everything due before the next paycheck."""
     return await build_plan(session, date.today())
+
+
+@router.post("/roadmap", response_model=RoadmapResponse)
+async def roadmap(
+    body: RoadmapIn, session: AsyncSession = Depends(get_session)
+) -> RoadmapResponse:
+    """Every card, loan and savings balance at each month's end if the plan is
+    followed, with any what-ifs. Saves nothing; a POST because the what-ifs
+    are a body, and to keep amounts out of access logs."""
+    return await build_roadmap(
+        session, date.today(), body.months, body.extra, body.once, body.roll,
+        body.payments, body.charges,
+    )

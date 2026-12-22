@@ -119,6 +119,17 @@ _PAYMENT_CATEGORIES = ("TRANSFER_IN", "LOAN_PAYMENTS", "LOAN_DISBURSEMENTS")
 _NO_STATEMENT_LOOKBACK = timedelta(days=35)
 
 
+def is_card_payment(category: str | None, pfc: str | None, name: str | None) -> bool:
+    """Whether a credit on a card is a payment, not a refund."""
+    wording = (name or "").lower()
+    return (
+        category in _PAYMENT_CATEGORIES
+        or pfc in _PAYMENT_CATEGORIES
+        or "payment" in wording
+        or "autopay" in wording
+    )
+
+
 async def _card_credits(
     session: AsyncSession, accounts: dict[str, Account], today: date
 ) -> dict[str, list[tuple[date, Decimal]]]:
@@ -155,13 +166,7 @@ async def _card_credits(
     credits: dict[str, list[tuple[date, Decimal]]] = {}
     for account_id, on, amount, category, pfc, name in rows:
         # Names are encrypted, so the wording is checked here, not in SQL.
-        wording = (name or "").lower()
-        if not (
-            category in _PAYMENT_CATEGORIES
-            or pfc in _PAYMENT_CATEGORIES
-            or "payment" in wording
-            or "autopay" in wording
-        ):
+        if not is_card_payment(category, pfc, name):
             continue
         credits.setdefault(account_id, []).append((on, -Decimal(amount)))
     return credits
@@ -192,11 +197,15 @@ def _usual_payment(
     account: Account, last: Decimal | None
 ) -> tuple[Decimal | None, str]:
     """What a card or loan payment with no amount chosen for it goes at, and
-    why: a fixed autopay, else the last amount paid — never less than the
+    why: the full statement or a fixed autopay, else the last amount paid — never less than the
     minimum, which is all the bank asks for and all it pulls without either.
     """
     liability = account.liability
     minimum = liability.minimum_payment_amount if liability else None
+    if account.autopay_full:
+        statement = liability.last_statement_balance if liability else None
+        owed = statement if statement is not None else account.current_balance
+        return max(owed or ZERO, minimum or ZERO), "statement"
     if account.autopay_amount is not None:
         return max(account.autopay_amount, minimum or ZERO), "autopay"
     if last is not None and last >= (minimum or ZERO):
@@ -305,7 +314,9 @@ def _card_payments(
         def plan_for(on: date) -> tuple[Decimal | None, str]:
             chosen = _chosen(own_plans, on, drift)
             amount, basis = (chosen, "planned") if chosen is not None else (usual, usual_basis)
-            if amount is not None and basis != "minimum":
+            # A statement is capped further down: what was already paid of it
+            # has left the balance too, and must not count twice.
+            if amount is not None and basis not in ("minimum", "statement"):
                 amount = min(amount, owed)
             return amount, basis
 
@@ -314,7 +325,7 @@ def _card_payments(
             ref_id=account.account_id,
             name=account_label(account),
             editable=True,
-            autopay=True if account.autopay_amount is not None else None,
+            autopay=True if account.autopay_full or account.autopay_amount is not None else None,
             account=account.item.institution_name,
             **pay_from(account.pay_from_account_id, accounts),
         )
@@ -334,7 +345,7 @@ def _card_payments(
             ]
             paid_amount = sum((amt for _, amt in cycle), ZERO) or None
             paid = bool(paid_amount and paid_amount >= (target or ZERO))
-            if basis not in ("planned", "autopay"):
+            if basis not in ("planned", "autopay", "statement"):
                 paid = paid or bool(
                     liability.last_payment_date
                     and liability.last_statement_issue_date
@@ -344,6 +355,8 @@ def _card_payments(
             amount = target
             if amount is not None and paid_amount and not paid:
                 amount = amount - paid_amount
+            if amount is not None and basis == "statement" and not paid:
+                amount = min(amount, owed)
             still_due = ZERO if paid or amount is None else amount
             payments.append(
                 UpcomingPayment(
@@ -370,6 +383,9 @@ def _card_payments(
             if remaining <= 0:
                 break
             amount, basis = plan_for(on)
+            if basis == "statement":
+                # All that is owed now is on the next statement.
+                amount = remaining
             if amount is None or amount <= 0:
                 continue
             amount = min(amount, remaining)
@@ -836,6 +852,7 @@ async def build_debts(session: AsyncSession, today: date) -> DebtsResponse:
             ),
             is_overdue=bool(liability and liability.is_overdue),
             autopay_amount=account.autopay_amount,
+            autopay_full=account.autopay_full,
         )
         debts.append(
             _rates(

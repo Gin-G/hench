@@ -17,12 +17,12 @@ This app holds real bank data in production (Plaid production env). Treat auth, 
 ```
 backend/app/main.py        FastAPI app (routes served at root, no /api prefix)
 backend/app/routers/       accounts, transactions, sankey, link (Plaid Link), sync (+ webhook), bills, budgets, networth, oauth (Google)
-backend/app/services/      sync/enrich (Plaid), sankey, rules, bills, plan, budgets, networth, longmont + xcel (utility bills), google, notify (ntfy)
+backend/app/services/      sync/enrich (Plaid), sankey, rules, bills, plan, roadmap, budgets, networth, longmont + xcel (utility bills), google, notify (ntfy)
 backend/app/config.py      All settings, env-driven (see Run locally)
 backend/app/tenancy.py     Session hook that scopes every query to the signed-in user
 backend/app/access.py      Cloudflare Access JWT verification
 backend/app/keys.py, crypto.py   Per-user data keys (OpenBao Transit or local Fernet) and field encryption
-backend/app/cli.py         `python -m app.cli {sync,longmont,xcel,encrypt,keys,users,merge}`
+backend/app/cli.py         `python -m app.cli {sync,check,longmont,xcel,encrypt,keys,users,merge}`
 backend/app/certs/         Public Sectigo intermediate cert; the Longmont portal omits it from its chain, so longmont.py adds it
 backend/alembic/versions/  Numbered migrations 0001_... to 0017_...
 frontend/src/              App.svelte + lib/*.svelte views, lib/api.js
@@ -46,7 +46,7 @@ Backend deps: `backend/requirements.txt`. Frontend: `cd frontend && npm ci`.
 
 ## Test
 
-`cd backend && python -m unittest discover -s tests -t .` (stdlib only, no database). It covers payment projection in `services/bills.py` so far. No linter/formatter config; CI does not run tests before building images. REVIEW.md lists the next targets: `services/rules.categorize`, `services/sankey.build_sankey`, `db._asyncpg_url`, sync upsert idempotency.
+`cd backend && python -m unittest discover -s tests -t .` (stdlib only, no database). It covers payment projection in `services/bills.py` and the month-by-month walk in `services/roadmap.py` so far. No linter/formatter config; CI does not run tests before building images. REVIEW.md lists the next targets: `services/rules.categorize`, `services/sankey.build_sankey`, `db._asyncpg_url`, sync upsert idempotency.
 
 ## Run locally
 
@@ -62,7 +62,7 @@ Env (all in `backend/app/config.py`): `DATABASE_URL`, `PLAID_CLIENT_ID`, `PLAID_
 
 - Push to `main` triggers `.github/workflows/build-deploy.yml` (skipped for `helm/**`, `**.md`): builds both images tagged `sha-<7>` plus `latest`, then `yq`-bumps `.backend.image.tag` / `.frontend.image.tag` in `helm/hench/values.yaml` and commits with `[skip ci]`. Needs repo secrets `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`.
 - ArgoCD syncs the chart. The Application manifest lives in `Gin-G/argo-k8s-stuff` at `personal/templates/hench.yaml` per IDEA.md (README's `deploy/argocd/hench.yaml` does not exist here).
-- In-cluster: an init container runs `alembic upgrade head && python -m app.cli encrypt`; the CronJob runs `python -m app.cli sync` at 07:00 UTC.
+- In-cluster: an init container runs `alembic upgrade head && python -m app.cli encrypt`; the CronJob runs `python -m app.cli sync` at 07:00 UTC, and a second one runs `check` (new transactions and budget alerts only) through the day.
 - Secrets come from OpenBao paths named in `helm/hench/values.yaml` (`hench/plaid`, `hench/access`, `hench/google`, `hench/longmont`, `hench/ntfy`). One-time OpenBao Transit policy/role setup and ntfy user/token setup are in README.md.
 - Ops: `kubectl -n hench rollout restart deploy/hench-backend` after an ExternalSecret changes (or annotate the ExternalSecret with `force-sync`).
 
@@ -82,7 +82,7 @@ Env (all in `backend/app/config.py`): `DATABASE_URL`, `PLAID_CLIENT_ID`, `PLAID_
 - Plaid issues a separate secret per environment; production keys against the sandbox host return `INVALID_API_KEYS`.
 - Products consented at Link time are fixed per Item; add new ones to `PLAID_ADDITIONAL_CONSENTED_PRODUCTS` before linking, or every bank needs update-mode re-auth.
 - `PLAID_REDIRECT_URI` must be registered in the Plaid dashboard before it is set, or Link fails with `INVALID_FIELD`.
-- Plaid webhooks are currently blocked by Cloudflare Access and the API's JWT check, and the Plaid-Verification JWT is not verified; sync is effectively nightly-only.
+- Plaid webhooks are currently blocked by Cloudflare Access and the API's JWT check, and the Plaid-Verification JWT is not verified; new transactions arrive only by the nightly sync and the daytime checks.
 - The Longmont portal fetch is rate-limited (one login per 6h, a day's backoff after a rejected password). Don't loop it.
 - Linking a bank that is already linked makes a new Item with new account and transaction ids. `/link/exchange` merges the old Item into it (`services/relink.py`); repairing a broken connection should go through update mode (the red Fix button) instead. For an Item that was doubled before the merge existed, run `python -m app.cli merge OLD NEW [--pair OLDMASK=NEWMASK]`. It is a dry run until you pass `--apply`.
 - The backend won't start until the access ExternalSecret exists.

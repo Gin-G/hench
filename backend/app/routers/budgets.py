@@ -11,7 +11,7 @@ from ..db import get_session
 from ..models import Budget
 from ..schemas import AlertSettings, AlertSettingsIn, BudgetIn, BudgetsResponse, BudgetUpdate
 from ..services import notify
-from ..services.budgets import alert_settings, build_budgets
+from ..services.budgets import alert_settings, build_budgets, mark_level
 
 router = APIRouter(tags=["budgets"])
 
@@ -45,6 +45,7 @@ async def create_budget(body: BudgetIn, session: AsyncSession = Depends(get_sess
     budget = Budget(group=body.group, item=item, amount=body.amount)
     session.add(budget)
     await session.flush()
+    await mark_level(session, budget, date.today())
     return {"id": budget.id}
 
 
@@ -52,7 +53,9 @@ async def create_budget(body: BudgetIn, session: AsyncSession = Depends(get_sess
 async def update_budget(
     budget_id: int, body: BudgetUpdate, session: AsyncSession = Depends(get_session)
 ) -> Response:
-    (await _budget(session, budget_id)).amount = body.amount
+    budget = await _budget(session, budget_id)
+    budget.amount = body.amount
+    await mark_level(session, budget, date.today())
     return Response(status_code=204)
 
 
@@ -77,7 +80,7 @@ async def test_alert(request: Request, session: AsyncSession = Depends(get_sessi
         await notify.send(
             request.state.user,
             "hench is connected",
-            "Budget alerts will arrive here after each sync.",
+            "Budget alerts will arrive here as your budgets fill up.",
             tags=["white_check_mark"],
         )
     except notify.NotifyError as e:

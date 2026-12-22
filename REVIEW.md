@@ -69,7 +69,7 @@ actually lands.
 
 ## Few tests, no lint
 
-`backend/tests/` covers only payment projection (unittest), no frontend test setup,
+`backend/tests/` covers only payment projection and the roadmap (unittest), no frontend test setup,
 and `build-deploy.yml` goes straight to building images. Highest-value targets,
 roughly in order:
 

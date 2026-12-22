@@ -48,6 +48,10 @@ frontend:
 sync:
   enabled: true
   schedule: "0 7 * * *" # 07:00 UTC nightly
+  # New transactions and budget alerts only, through the day; empty for none.
+  # 8am to 4pm Denver (an hour later in summer). Kept before 00:00 UTC, when
+  # the pods' date, and with it the budget month, moves on.
+  checkSchedule: "0 15,18,21,23 * * *"
 ingress:
   enabled: true
   className: traefik

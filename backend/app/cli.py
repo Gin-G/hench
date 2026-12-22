@@ -2,6 +2,7 @@
 
 Usage:
     python -m app.cli sync            # sync every user's items
+    python -m app.cli check           # new transactions and budget alerts only
     python -m app.cli sync --item ID  # sync a single item, as its owner
     python -m app.cli longmont        # refresh the owner's Longmont bill now
     python -m app.cli xcel            # re-read the owner's Xcel bill email now
@@ -32,7 +33,7 @@ from .services.xcel import sync_xcel
 log = logging.getLogger("hench.cli")
 
 
-async def _run_sync(item_id: str | None) -> None:
+async def _run_sync(item_id: str | None, full: bool = True) -> None:
     async with SessionLocal() as session:
         if item_id:
             with tenancy.as_system():
@@ -48,7 +49,7 @@ async def _run_sync(item_id: str | None) -> None:
                 results = [await sync_item(session, await session.get(Item, item_id))]
                 await session.commit()
         else:
-            results = await sync_all(session)
+            results = await sync_all(session, full)
     for r in results:
         log.info(
             "item=%s added=%d modified=%d removed=%d",
@@ -197,6 +198,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     sync_cmd = sub.add_parser("sync", help="run a transactions sync")
     sync_cmd.add_argument("--item", dest="item_id", default=None)
+    sub.add_parser("check", help="fetch new transactions and send budget alerts, nothing else")
     sub.add_parser("longmont", help="refresh the Longmont utility bill")
     sub.add_parser("xcel", help="re-read the Xcel bill email")
     sub.add_parser("encrypt", help="encrypt rows still stored in plaintext")
@@ -219,6 +221,8 @@ def main() -> None:
 
     if args.command == "sync":
         asyncio.run(_run_sync(args.item_id))
+    elif args.command == "check":
+        asyncio.run(_run_sync(None, full=False))
     elif args.command == "longmont":
         # force: an explicit run skips the rate limit, though never retries.
         asyncio.run(_as_owner(lambda s: sync_longmont(s, force=True)))

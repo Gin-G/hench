@@ -23,6 +23,7 @@
     draft = {
       apr_override: d.apr_overridden ? String(Number(d.base_apr)) : "",
       autopay_amount: d.autopay_amount ?? "",
+      autopay_full: d.autopay_full,
       promo_apr: d.promo_apr != null ? String(Number(d.promo_apr)) : "",
       promo_ends_on: d.promo_ends_on ?? "",
       promo_balance: d.promo_balance ?? "",
@@ -36,6 +37,7 @@
     const body = {
       apr_override: orNull(draft.apr_override),
       autopay_amount: orNull(draft.autopay_amount),
+      autopay_full: !!draft.autopay_full,
       promo_apr: orNull(draft.promo_apr),
       promo_ends_on: draft.promo_ends_on || null,
       promo_balance: orNull(draft.promo_balance),
@@ -160,7 +162,7 @@
                 </span>
                 {#if d.promo_deferred_interest}<span class="tag warn" title="Interest waived so far is charged back if not cleared by the end date">deferred interest</span>{/if}
                 <span class="sub" class:bad={d.promo_on_track === false}>
-                  {fmtMoney(d.promo_monthly_needed)}/mo × {d.promo_payments_left} clears it{#if d.promo_on_track === false}; {d.autopay_amount != null ? "autopay" : "minimum"} won't{/if}
+                  {fmtMoney(d.promo_monthly_needed)}/mo × {d.promo_payments_left} clears it{#if d.promo_on_track === false}; {d.autopay_full || d.autopay_amount != null ? "autopay" : "minimum"} won't{/if}
                 </span>
                 {#if d.promo_on_track === false && d.promo_left_at_end != null}
                   <span class="sub bad" title="With no new charges on the card">
@@ -175,7 +177,7 @@
             <td class="num strong">{fmtMoney(d.balance)}</td>
             <td class="num">
               {d.minimum_payment != null ? fmtMoney(d.minimum_payment) : "—"}
-              {#if d.autopay_amount != null}<span class="sub">autopay {fmtMoney(d.autopay_amount)}</span>{/if}
+              {#if d.autopay_full}<span class="sub">autopay full statement</span>{:else if d.autopay_amount != null}<span class="sub">autopay {fmtMoney(d.autopay_amount)}</span>{/if}
             </td>
             <td class="due">{d.next_due_date ? fmtDate(d.next_due_date) : ""}</td>
             <td class="act">
@@ -192,8 +194,13 @@
                   </label>
                   <label>
                     Autopay $/mo
-                    <input type="number" step="0.01" min="0.01" bind:value={draft.autopay_amount} placeholder="minimum" />
+                    <input type="number" step="0.01" min="0.01" bind:value={draft.autopay_amount} placeholder={draft.autopay_full ? "full statement" : "minimum"} disabled={draft.autopay_full} />
                   </label>
+                  {#if d.kind === "credit"}
+                    <label class="check" title="Chase calls this the interest saving balance">
+                      <input type="checkbox" bind:checked={draft.autopay_full} /> Autopay pays the full statement
+                    </label>
+                  {/if}
                   <label>
                     Promo APR %
                     <input type="number" step="0.01" min="0" max="100" bind:value={draft.promo_apr} placeholder="e.g. 0" />

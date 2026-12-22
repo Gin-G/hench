@@ -31,12 +31,10 @@ from dataclasses import dataclass, field
 from datetime import date
 
 from sqlalchemy import delete, func, select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..models import (
     Account,
-    AlertedTransaction,
     Bill,
     CategoryOverride,
     Item,
@@ -58,6 +56,7 @@ _ACCOUNT_SETTINGS = (
     "save_deposit_since",
     "apr_override",
     "autopay_amount",
+    "autopay_full",
     "payment_hidden",
     "promo_apr",
     "promo_ends_on",
@@ -237,24 +236,12 @@ async def merge_items(
             )
         ).all()
     }
-    alerted = set(
-        (
-            await session.scalars(
-                select(AlertedTransaction.transaction_id).where(
-                    AlertedTransaction.transaction_id.in_(
-                        select(Transaction.transaction_id).where(Transaction.item_id == old_item_id)
-                    )
-                )
-            )
-        ).all()
-    )
     since = await session.scalar(
         select(func.min(Transaction.date)).where(Transaction.item_id == new_item_id)
     )
 
     move: dict[str, list[str]] = defaultdict(list)  # new account_id -> old txn ids
     drop: list[str] = []
-    seen: list[str] = []  # new txns whose old twin was already alerted on
     for t in (
         await session.scalars(
             select(Transaction)
@@ -281,8 +268,6 @@ async def merge_items(
                     old_override.transaction_id = twin.transaction_id
                     overrides[twin.transaction_id] = old_override
                     report.overrides_carried += 1
-                if t.transaction_id in alerted:
-                    seen.append(twin.transaction_id)
                 continue
             report.overlap_kept += 1
         else:
@@ -298,13 +283,6 @@ async def merge_items(
         )
     if drop:
         await session.execute(delete(Transaction).where(Transaction.transaction_id.in_(drop)))
-    if seen:
-        # So a budget alert does not go out a second time for the same charge.
-        await session.execute(
-            pg_insert(AlertedTransaction)
-            .values([{"transaction_id": tid} for tid in seen])
-            .on_conflict_do_nothing()
-        )
 
     # --- Accounts with no partner -------------------------------------------
     if keep_unmatched:

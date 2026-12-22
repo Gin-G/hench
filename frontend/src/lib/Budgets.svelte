@@ -241,7 +241,7 @@
     {:else}
       <p>
         {#if data.alerts.enabled}
-          After each sync you get a push for every new charge against a budget, with what's left of it.
+          You get a push when a budget reaches 50%, 75%, 85%, 90%, 95% and 100% spent, with what's left and the days to go, and again if it goes well over.
         {:else}
           Alerts are off.
         {/if}

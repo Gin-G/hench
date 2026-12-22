@@ -71,6 +71,7 @@ export const api = {
   ledger: (days = 30) => req(`/ledger?days=${days}`),
   debts: () => req("/debts"),
   plan: () => req("/plan"),
+  roadmap: (body) => req("/roadmap", { method: "POST", body: JSON.stringify(body) }),
   googleStatus: () => req("/oauth/google/status"),
   disconnectGoogle: () => req("/oauth/google", { method: "DELETE" }),
   // A full-page navigation, not a fetch: it redirects out to Google.

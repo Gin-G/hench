@@ -183,6 +183,12 @@ class Account(Owned, Base):
     # autopay. It stands in for the minimum (whichever is larger) on the
     # timeline and in promo payoff maths. Set from the UI; sync never writes it.
     autopay_amount: Mapped[Decimal | None] = mapped_column(Money, nullable=True)
+    # Credit accounts: autopay is set to the full statement balance (Chase's
+    # "interest saving balance"), whatever that comes to; autopay_amount is
+    # then ignored. Set from the UI; sync never writes it.
+    autopay_full: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     # Credit and loan accounts: leave this card's own payment off the
     # timeline, because a detected payment from checking already stands for
     # it. Its balance is still tracked. Set from the UI; sync never writes it.
@@ -686,6 +692,10 @@ class Budget(Owned, Base):
     # None = the whole group.
     item: Mapped[str | None] = mapped_column(String, nullable=True)
     amount: Mapped[Decimal] = mapped_column(Money, nullable=False)
+    # The highest percent level alerted on (services/budgets.LEVELS), and the
+    # month it was in, by its first day; another month starts again from 0.
+    alerted_month: Mapped[date | None] = mapped_column(Date, nullable=True)
+    alerted_pct: Mapped[int] = mapped_column(Integer, server_default="0", default=0, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
@@ -696,21 +706,6 @@ class Budget(Owned, Base):
         UniqueConstraint(
             "user_id", "group", "item", postgresql_nulls_not_distinct=True
         ),
-    )
-
-
-class AlertedTransaction(Owned, Base):
-    """A transaction already looked at for budget alerts, alerted on or not.
-
-    Kept apart from transactions because a pending charge's row is deleted
-    when it posts, and the posted one must still be known as seen.
-    """
-
-    __tablename__ = "alerted_transactions"
-
-    transaction_id: Mapped[str] = mapped_column(String, primary_key=True)
-    seen_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
 

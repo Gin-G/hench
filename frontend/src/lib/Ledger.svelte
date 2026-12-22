@@ -275,7 +275,7 @@
                   {e.amount != null ? fmtMoney(e.amount) : "varies"} ✎
                 </button>
               {:else if e.amount != null}{e.kind === "paycheck" || e.kind === "transfer" || (e.kind === "save" && !e.from_key) ? "+" : ""}{fmtMoney(e.amount)}{:else}varies{/if}
-              {#if p?.amount_basis && choosing !== i}<span class="basis">{({ minimum: "min", autopay: "autopay", last: "last paid", planned: "planned", average: "avg" })[p.amount_basis]}</span>{/if}
+              {#if p?.amount_basis && choosing !== i}<span class="basis">{({ minimum: "min", autopay: "autopay", statement: "full statement", last: "last paid", planned: "planned", average: "avg" })[p.amount_basis]}</span>{/if}
               {#if e.kind === "paycheck" || e.kind === "transfer" || p?.estimated}<span class="basis" title="Projected, not stated">est.</span>{/if}
             </td>
             <td class="acct">
