@@ -1,14 +1,21 @@
 {{- if and .Values.backend.enabled .Values.sync.enabled }}
+{{- $jobs := list (dict "name" "sync" "schedule" .Values.sync.schedule) }}
+{{- if .Values.sync.checkSchedule }}
+{{- $jobs = append $jobs (dict "name" "check" "schedule" .Values.sync.checkSchedule) }}
+{{- end }}
+{{- range $job := $jobs }}
+{{- with $ }}
+---
 apiVersion: batch/v1
 kind: CronJob
 metadata:
-  name: {{ .Values.app.name }}-sync
+  name: {{ .Values.app.name }}-{{ $job.name }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "hench.labels" . | nindent 4 }}
     component: sync
 spec:
-  schedule: {{ .Values.sync.schedule | quote }}
+  schedule: {{ $job.schedule | quote }}
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 3
   failedJobsHistoryLimit: 3
@@ -23,12 +30,14 @@ spec:
         spec:
           restartPolicy: Never
           containers:
-            - name: sync
+            - name: {{ $job.name }}
               image: "{{ .Values.backend.image.repository }}:{{ .Values.backend.image.tag }}"
               imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
-              command: ["python", "-m", "app.cli", "sync"]
+              command: ["python", "-m", "app.cli", {{ $job.name | quote }}]
               env:
                 {{- include "hench.backendEnv" . | nindent 16 }}
               resources:
                 {{- toYaml .Values.backend.resources | nindent 16 }}
+{{- end }}
+{{- end }}
 {{- end }}

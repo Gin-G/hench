@@ -128,7 +128,7 @@ async def update_account(
     rate_fields = {
         k: v
         for k, v in changes.items()
-        if k in ("apr_override", "autopay_amount", "payment_hidden",
+        if k in ("apr_override", "autopay_amount", "autopay_full", "payment_hidden",
                  "promo_apr", "promo_ends_on", "promo_balance", "promo_deferred_interest")
     }
     if rate_fields:
@@ -136,9 +136,11 @@ async def update_account(
             raise HTTPException(
                 status_code=422, detail="Rates, autopay and promos are for cards and loans"
             )
+        if changes.get("autopay_full") and account.type != "credit":
+            raise HTTPException(status_code=422, detail="Only a card has a statement to pay in full")
         for field, value in rate_fields.items():
             # Flags cannot be null, only turned off.
-            flag = field in ("promo_deferred_interest", "payment_hidden")
+            flag = field in ("promo_deferred_interest", "payment_hidden", "autopay_full")
             setattr(account, field, bool(value) if flag else value)
     await session.flush()
     return _account_out(account, institution_name)

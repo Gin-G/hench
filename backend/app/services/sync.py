@@ -24,7 +24,7 @@ from ..models import Account, Item, OAuthToken, Transaction, User
 from ..plaid_client import get_plaid_client
 from ..schemas import SyncResult
 from . import enrich
-from .budgets import alert_new_charges
+from .budgets import alert_levels
 from . import rules as rules_svc
 from ..config import get_settings
 from .longmont import sync_longmont
@@ -151,12 +151,13 @@ async def _upsert_transactions(
     return n
 
 
-async def sync_item(session: AsyncSession, item: Item) -> SyncResult:
+async def sync_item(session: AsyncSession, item: Item, full: bool = True) -> SyncResult:
     """Run a full sync loop for a single Item. Commits via caller's session.
+    Without full, only its transactions, for the checks through the day.
 
     Raises ItemNeedsLogin when the bank wants the user to sign in again."""
     try:
-        return await _sync_item(session, item)
+        return await _sync_item(session, item, full)
     except plaid.ApiException as exc:
         code = enrich._plaid_error_code(exc)
         if code in NEEDS_LOGIN:
@@ -164,7 +165,7 @@ async def sync_item(session: AsyncSession, item: Item) -> SyncResult:
         raise
 
 
-async def _sync_item(session: AsyncSession, item: Item) -> SyncResult:
+async def _sync_item(session: AsyncSession, item: Item, full: bool) -> SyncResult:
     client = get_plaid_client()
     access_token = legacy(item.access_token)
     compiled_rules = await rules_svc.load_rules(session)
@@ -172,6 +173,7 @@ async def _sync_item(session: AsyncSession, item: Item) -> SyncResult:
     cursor = item.transactions_cursor
     added = modified = removed = 0
     has_more = True
+    seen_accounts = {}
 
     while has_more:
         options = TransactionsSyncRequestOptions(
@@ -184,6 +186,7 @@ async def _sync_item(session: AsyncSession, item: Item) -> SyncResult:
         resp = client.transactions_sync(request)
 
         await _upsert_accounts(session, item.item_id, resp.accounts)
+        seen_accounts.update({a.account_id: a for a in resp.accounts})
         added += await _upsert_transactions(
             session, item.item_id, resp.added, compiled_rules
         )
@@ -215,9 +218,15 @@ async def _sync_item(session: AsyncSession, item: Item) -> SyncResult:
     # Forward-looking snapshots. These run after the transaction upserts so
     # the accounts they key off definitely exist, and they are best-effort:
     # a bank that does not support liabilities must not fail the whole sync.
-    await enrich.refresh_balances(session, item, access_token)
-    await enrich.refresh_liabilities(session, item, access_token)
-    await enrich.refresh_recurring(session, item, access_token)
+    if full:
+        await enrich.refresh_balances(session, item, access_token)
+        await enrich.refresh_liabilities(session, item, access_token)
+        await enrich.refresh_recurring(session, item, access_token)
+    elif added or modified or removed:
+        # The balances Plaid holds from the same pull as these transactions.
+        # Without them a payment that just posted would leave the plan while
+        # the balance still held its money, overstating what is spare.
+        await enrich.store_balances(session, item, list(seen_accounts.values()))
     await session.flush()
 
     log.info(
@@ -252,14 +261,14 @@ async def alert_safely(session: AsyncSession, user: User) -> None:
     webhook's): in a savepoint, so a failure leaves the sync's work intact."""
     try:
         async with session.begin_nested():
-            await alert_new_charges(session, user, date.today())
+            await alert_levels(session, user, date.today())
     except Exception:  # noqa: BLE001 - alerts are best-effort
         log.exception("budget alerts for user=%s failed", user.id)
 
 
-async def sync_user(session: AsyncSession, user: User) -> list[SyncResult]:
+async def sync_user(session: AsyncSession, user: User, full: bool = True) -> list[SyncResult]:
     """Every Item one user has linked, then the bills read from outside for
-    them. Runs in that user's scope, with their key unlocked."""
+    them. Without full, only transactions and budget alerts. Runs in that user's scope, with their key unlocked."""
     # Plain values: a rollback after a failed Item expires every loaded
     # object, and reading an expired attribute here would need a lazy load
     # the async session cannot do.
@@ -271,7 +280,7 @@ async def sync_user(session: AsyncSession, user: User) -> list[SyncResult]:
         for item_id in item_ids:
             try:
                 item = await session.get(Item, item_id, populate_existing=True)
-                results.append(await sync_item(session, item))
+                results.append(await sync_item(session, item, full))
                 await session.commit()
             except ItemNeedsLogin as exc:
                 await session.rollback()
@@ -284,8 +293,11 @@ async def sync_user(session: AsyncSession, user: User) -> list[SyncResult]:
         await _isolated(
             session,
             f"budget alerts for user={user_id}",
-            lambda: alert_new_charges(session, user, date.today()),
+            lambda: alert_levels(session, user, date.today()),
         )
+
+        if not full:
+            return results
 
         # Bills read from outside: the Longmont portal login is the owner's;
         # a mailbox is read for whoever connected one.
@@ -302,7 +314,7 @@ async def sync_user(session: AsyncSession, user: User) -> list[SyncResult]:
     return results
 
 
-async def sync_all(session: AsyncSession) -> list[SyncResult]:
+async def sync_all(session: AsyncSession, full: bool = True) -> list[SyncResult]:
     """Every user's Items, each in its own user's scope."""
     with tenancy.as_system():
         everyone = (await session.scalars(select(User.id).order_by(User.id))).all()
@@ -312,7 +324,7 @@ async def sync_all(session: AsyncSession) -> list[SyncResult]:
             # Fresh each time: an earlier user's rollback expires loaded rows.
             with tenancy.as_system():
                 user = await session.get(User, user_id, populate_existing=True)
-            results += await sync_user(session, user)
+            results += await sync_user(session, user, full)
         except Exception:  # noqa: BLE001 - say, their key could not be unlocked
             log.exception("sync failed for user=%s", user_id)
             await session.rollback()

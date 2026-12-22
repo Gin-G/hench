@@ -112,9 +112,12 @@ user's too; a Gmail-read bill (Xcel) is read for whoever connected Gmail.
 The Budgets tab sets a monthly limit on a spending group or one item in it
 (the cash-flow chart's names), shows what is spent and left with a marker for
 an even pace, and suggests an amount a little under the last three months'
-average. After every sync (nightly, "Sync now", or a Plaid webhook) each new
-charge against a budget is pushed to the user's phone through ntfy, with what
-is left of the budget for the month.
+average. When a budget reaches 50, 75, 85, 90, 95 or 100% spent (then 125, 150
+and 200%), the user's phone gets a push through ntfy with what is left and the
+days to go. Budgets are looked at after every sync (nightly, "Sync now", or a
+Plaid webhook) and by the `hench-check` CronJob (`sync.checkSchedule`), which
+fetches only new transactions, with the balances that come with them, a few
+times a day.
 
 ntfy runs in the chart (`templates/ntfy.yaml`) at `ntfy.fqdn`, outside
 Cloudflare Access. Nothing is allowed on it by default; phones may read
@@ -135,5 +138,5 @@ kubectl -n $NS rollout restart deploy/hench-backend
 
 Then on the phone: install ntfy, add a subscription on the server
 `https://ntfy.nickknows.net` with the topic from the Budgets tab, and press
-"Send a test". Charges are remembered once looked at, so a sync never pushes
-the same charge twice, and a push that fails is retried on the next sync.
+"Send a test". Each level is pushed once a month, and a push that fails is
+retried on the next check.

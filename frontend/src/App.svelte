@@ -4,6 +4,7 @@
   import Budgets from "./lib/Budgets.svelte";
   import Link from "./lib/Link.svelte";
   import NetWorth from "./lib/NetWorth.svelte";
+  import Roadmap from "./lib/Roadmap.svelte";
   import Sankey from "./lib/Sankey.svelte";
   import Transactions from "./lib/Transactions.svelte";
 
@@ -11,7 +12,7 @@
   // that way. The query string is then dropped so a reload starts clean.
   const params = new URLSearchParams(location.search);
   let view = $state(
-    ["sankey", "transactions", "budgets", "bills", "networth"].includes(params.get("view")) ? params.get("view") : "sankey"
+    ["sankey", "transactions", "budgets", "bills", "roadmap", "networth"].includes(params.get("view")) ? params.get("view") : "sankey"
   );
   const gmailResult = params.get("gmail");
   if (location.search) history.replaceState(null, "", location.pathname);
@@ -127,6 +128,9 @@
       <button class:active={view === "bills"} onclick={() => (view = "bills")}>
         Bills &amp; debt
       </button>
+      <button class:active={view === "roadmap"} onclick={() => (view = "roadmap")}>
+        Roadmap
+      </button>
       <button class:active={view === "networth"} onclick={() => (view = "networth")}>
         Net worth
       </button>
@@ -147,6 +151,8 @@
     <Transactions {month} {reloadKey} />
   {:else if view === "budgets"}
     <Budgets {reloadKey} />
+  {:else if view === "roadmap"}
+    <Roadmap {reloadKey} />
   {:else if view === "networth"}
     <NetWorth {reloadKey} />
   {:else}

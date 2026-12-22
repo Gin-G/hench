@@ -92,10 +92,16 @@ async def refresh_balances(session: AsyncSession, item: Item, access_token: str)
         if code not in _BENIGN:
             raise
         return 0
+    n = await store_balances(session, item, resp.accounts)
+    log.info("refreshed balances item=%s accounts=%d", item.item_id, n)
+    return n
 
+
+async def store_balances(session: AsyncSession, item: Item, accounts: list) -> int:
+    """Save the balances on these Plaid accounts, adding any that are new."""
     now = datetime.now(timezone.utc)
     n = 0
-    for acct in resp.accounts:
+    for acct in accounts:
         a = acct.to_dict()
         bal = a.get("balances") or {}
         values = dict(
@@ -120,7 +126,6 @@ async def refresh_balances(session: AsyncSession, item: Item, access_token: str)
             )
         )
         n += 1
-    log.info("refreshed balances item=%s accounts=%d", item.item_id, n)
     return n
 
 

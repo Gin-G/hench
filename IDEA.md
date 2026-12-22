@@ -66,6 +66,9 @@ liabilities populate immediately on link.
 - [ ] Verify the Plaid-Verification JWT on the webhook, which is currently unchecked
 - [x] Flag a bank connection as broken when a sync hits ITEM_LOGIN_REQUIRED (not only from the blocked webhook), and show a red Fix button that repairs it in update mode
 - [x] Merge a bank linked again from scratch into its old Item, so a re-link does not double every account, paycheck and payment (`python -m app.cli merge` for one already doubled)
+- [x] Send budget alerts by percent spent (50, 75, 85, 90, 95, 100 and beyond) and check for new transactions several times a day
+- [x] Plan for cards whose autopay pays the full statement, not the last amount paid
+- [ ] Drop the unused alerted_transactions table once the percent-based budget alerts have rolled out
 - [x] Let payroll send the payday savings straight to the savings account, from a set first split paycheck
 - [x] Put a set amount into savings every payday on top of the bills paid from it, kept back from those bills as it builds up
 - [x] Keep recurring payments the new connection has not detected yet when a bank is re-linked, follow them from transactions, and let Plaid's own stream take over once it finds them
@@ -110,3 +113,4 @@ liabilities populate immediately on link.
 - [x] Project cards paid at the minimum past the current cycle, instead of leaving those months out
 - [ ] Put every debt in one list with balance and rate (mortgage and unlinked loans included), since Total debt and Net worth leave them out
 - [ ] Add typical everyday card and checking spending to the forecast
+- [x] Add a Roadmap tab projecting each card, loan and savings balance by month, as lines or stacked, with what-if payments and spending for each debt

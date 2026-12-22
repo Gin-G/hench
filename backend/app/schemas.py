@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from decimal import Decimal
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -86,6 +86,7 @@ class AccountOut(BaseModel):
     pay_from_account_id: str | None = None
     apr_override: Decimal | None = None
     autopay_amount: Decimal | None = None
+    autopay_full: bool = False
     payment_hidden: bool = False
     promo_apr: Decimal | None = None
     promo_ends_on: date | None = None
@@ -139,6 +140,8 @@ class AccountUpdate(BaseModel):
     apr_override: Decimal | None = Field(default=None, ge=0, le=100)
     # Fixed monthly autopay; null means the bank pays the minimum.
     autopay_amount: Decimal | None = Field(default=None, gt=0)
+    # Cards only: autopay pays the whole statement, instead of an amount.
+    autopay_full: bool | None = None
     # Leave the card's own payment off the timeline, a detected payment from
     # checking standing for it instead.
     payment_hidden: bool | None = None
@@ -268,7 +271,7 @@ class UpcomingPayment(BaseModel):
     # "last" for the last amount paid, "planned" for an amount the user chose
     # for this one payment, "average" for a detected stream's typical amount;
     # null when it is the bill's own figure.
-    amount_basis: Literal["minimum", "autopay", "last", "planned", "average"] | None = None
+    amount_basis: Literal["minimum", "autopay", "statement", "last", "planned", "average"] | None = None
     # A card or loan payment whose amount can be set from its row.
     editable: bool = False
     statement_balance: Decimal | None = None
@@ -348,6 +351,7 @@ class DebtOut(BaseModel):
     # with no new charges: the amount to make up on top of it.
     promo_left_at_end: Decimal | None = None
     autopay_amount: Decimal | None = None
+    autopay_full: bool = False
     # Plaid's APR breakdown for a card, e.g. a 0% balance transfer on part of
     # the balance: a hint for filling in the promo.
     plaid_aprs: list[dict] = []
@@ -759,3 +763,77 @@ class BudgetsResponse(BaseModel):
 
 class AlertSettingsIn(BaseModel):
     enabled: bool
+
+
+WhatIf = Annotated[Decimal, Field(ge=0, le=1_000_000)]
+
+
+class RoadmapIn(BaseModel):
+    """What to project, and any what-ifs on top of the plan."""
+
+    months: int = Field(default=24, ge=1, le=60)
+    # Sent to debt now, and every month after.
+    once: Decimal = Field(default=Decimal("0"), ge=0, le=1_000_000)
+    extra: Decimal = Field(default=Decimal("0"), ge=0, le=1_000_000)
+    # Move a cleared debt's payment on to the next one.
+    roll: bool = True
+    # By debt ref_id: a monthly payment, or monthly spending on it, to use in
+    # place of the plan's from next month on.
+    payments: dict[str, WhatIf] = {}
+    charges: dict[str, WhatIf] = {}
+
+
+class RoadmapDebt(BaseModel):
+    ref_id: str
+    name: str
+    group: Literal["cards", "loans"]
+    # The rate now. Null when unknown, and then no interest is added.
+    rate: Decimal | None = None
+    # The rate once a promo ends.
+    base_rate: Decimal | None = None
+    promo_ends_on: date | None = None
+    # The plan's monthly payment; null when none is known.
+    payment: Decimal | None = None
+    # Recurring payments charged to it, averaged over the months shown.
+    # Its autopay pays the whole statement, so nothing is carried.
+    pays_in_full: bool = False
+    monthly_charges: Decimal = Decimal("0")
+    # Cards: the middle one of the last three full months.
+    typical_payment: Decimal | None = None
+    typical_charges: Decimal | None = None
+    # One per date in RoadmapResponse.dates.
+    balances: list[Decimal]
+    interest: Decimal
+    # The end of the month it reaches zero to stay, and the same without the
+    # what-ifs.
+    clear_on: date | None = None
+    plan_clear_on: date | None = None
+
+
+class RoadmapSavings(BaseModel):
+    ref_id: str
+    name: str
+    # Counts only what is set aside, not money passing through to bills.
+    set_aside: bool
+    balances: list[Decimal]
+
+
+class MissingDebt(BaseModel):
+    """A loan seen being paid whose balance is not known."""
+
+    name: str
+    payment: Decimal | None = None
+
+
+class RoadmapResponse(BaseModel):
+    # Today, then the end of this month and of each one after.
+    dates: list[date]
+    debts: list[RoadmapDebt]
+    savings: list[RoadmapSavings]
+    # Interest charged over the whole period.
+    interest: Decimal
+    # The plan as it stands, with no what-ifs, to compare with.
+    plan_cards: list[Decimal]
+    plan_loans: list[Decimal]
+    plan_interest: Decimal
+    missing: list[MissingDebt]
