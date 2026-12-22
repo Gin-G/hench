@@ -46,7 +46,7 @@ Backend deps: `backend/requirements.txt`. Frontend: `cd frontend && npm ci`.
 
 ## Test
 
-No test suite and no linter/formatter config in this repo; CI does not run tests before building images. REVIEW.md lists the first targets: `services/rules.categorize`, `services/sankey.build_sankey`, `db._asyncpg_url`, sync upsert idempotency.
+`cd backend && python -m unittest discover -s tests -t .` (stdlib only, no database). It covers payment projection in `services/bills.py` so far. No linter/formatter config; CI does not run tests before building images. REVIEW.md lists the next targets: `services/rules.categorize`, `services/sankey.build_sankey`, `db._asyncpg_url`, sync upsert idempotency.
 
 ## Run locally
 
