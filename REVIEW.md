@@ -67,9 +67,9 @@ but there's no `ScheduledBackup` resource and no manual `Backup`, so nothing
 triggers one. Add a `ScheduledBackup` to the chart, then verify a snapshot
 actually lands.
 
-## No tests, no lint
+## Few tests, no lint
 
-Nothing under `backend/tests/`, no pytest dependency, no frontend test setup,
+`backend/tests/` covers only payment projection (unittest), no frontend test setup,
 and `build-deploy.yml` goes straight to building images. Highest-value targets,
 roughly in order:
 

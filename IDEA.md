@@ -106,3 +106,7 @@ liabilities populate immediately on link.
 - [ ] Fix the README pointer to deploy/argocd/hench.yaml, which lives in argo-k8s-stuff at personal/templates/hench.yaml
 - [ ] Drop the non-existent deploy/** path from build-deploy.yml paths-ignore
 - [ ] Update the README ESO section for the openbao-k8s-backend ClusterSecretStore
+- [x] Stop one lender's payment marking another's as paid when the amounts are within 2%, which dropped a loan payment from the plan and overstated what was safe to send
+- [x] Project cards paid at the minimum past the current cycle, instead of leaving those months out
+- [ ] Put every debt in one list with balance and rate (mortgage and unlinked loans included), since Total debt and Net worth leave them out
+- [ ] Add typical everyday card and checking spending to the forecast

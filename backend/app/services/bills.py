@@ -360,18 +360,19 @@ def _card_payments(
             )
         # The months after this one are projected, each at its own chosen
         # amount or the usual one, until what is owed now is paid off. New
-        # charges would add to that, but are not guessed at. A minimum is not
-        # known months ahead, so a month left at it is not projected.
+        # charges would add to that, but are not guessed at. A minimum moves
+        # with the balance, but today's is far closer than leaving the payment
+        # out, which made the money look spare.
         remaining = owed - still_due
         for on in occurrences(due, "monthly", end, due.day):
             if on <= due or on < today:
                 continue
+            if remaining <= 0:
+                break
             amount, basis = plan_for(on)
-            if amount is None or basis == "minimum":
+            if amount is None or amount <= 0:
                 continue
             amount = min(amount, remaining)
-            if amount <= 0:
-                break
             payments.append(
                 UpcomingPayment(
                     **common, due_date=on, amount=amount, amount_basis=basis, estimated=True
@@ -476,7 +477,10 @@ def _words(text: str | None) -> set[str]:
 
 
 async def _paid_streams(
-    session: AsyncSession, streams: list[RecurringStream], today: date
+    session: AsyncSession,
+    streams: list[RecurringStream],
+    today: date,
+    everything: list[RecurringStream] | None = None,
 ) -> set[str]:
     """Detected payments whose next occurrence has already gone out.
 
@@ -490,6 +494,11 @@ async def _paid_streams(
     predicted date: the same amount within 2%, or a name sharing a word with
     the stream's and within 25% of the amount (an escrow change). Each
     transaction pays one stream at most.
+
+    A transaction that belongs to another stream never counts: one Plaid has
+    already put there, or, going by amount alone, one that carries another
+    stream's name. Two lenders can be paid much the same amount days apart.
+    ``everything`` is every stream to check that against, hidden ones too.
     """
     due = {
         st.stream_id: st
@@ -509,6 +518,11 @@ async def _paid_streams(
             )
         )
     ).all()
+    others = everything if everything is not None else streams
+    owner = {tid: o.stream_id for o in others for tid in o.transaction_ids or []}
+    names_of = {
+        o.stream_id: _words(o.description) | _words(o.merchant_name) for o in others
+    }
     used: set[str] = set()
     paid: set[str] = set()
     # Closest-to-predicted first, so two similar streams take the right one.
@@ -522,14 +536,21 @@ async def _paid_streams(
             if (
                 t.transaction_id in used
                 or t.transaction_id in known
+                or owner.get(t.transaction_id, st.stream_id) != st.stream_id
                 or t.account_id != st.account_id
                 or t.date < st.predicted_next_date - _PAID_EARLY_BY
                 or (st.last_date is not None and t.date <= st.last_date)
             ):
                 continue
             off = abs(t.amount - expected) / expected
-            named = bool(names & (_words(t.name) | _words(t.merchant_name)))
-            if off <= Decimal("0.02") or (named and off <= Decimal("0.25")):
+            words = _words(t.name) | _words(t.merchant_name)
+            named = bool(names & words)
+            elsewhere = not named and any(
+                words & theirs for sid, theirs in names_of.items() if sid != st.stream_id
+            )
+            if (off <= Decimal("0.02") and not elsewhere) or (
+                named and off <= Decimal("0.25")
+            ):
                 used.add(t.transaction_id)
                 paid.add(st.stream_id)
                 break
@@ -617,17 +638,17 @@ async def build_upcoming(
     # it dropped the mortgage, student loans and cards at unlinked lenders —
     # the payments Plaid can only see from the checking side. Where a stream
     # does duplicate a linked liability, the user hides it.
-    streams = list(
+    all_streams = list(
         (
             await session.scalars(
                 select(RecurringStream).where(
                     RecurringStream.direction == "outflow",
                     RecurringStream.is_active.is_(True),
-                    RecurringStream.hidden.is_(False),
                 )
             )
         ).all()
     )
+    streams = [s for s in all_streams if not s.hidden]
     by_id = {a.account_id: a for a in accounts}
     credits = await _card_credits(session, by_id, today)
     card_plans, stream_plans = await _plans(session, today)
@@ -640,7 +661,7 @@ async def build_upcoming(
         + _card_payments(by_id, today, end, credits, card_plans)
         + _stream_payments(
             streams, by_id, today, end, stream_plans,
-            await _paid_streams(session, streams, today),
+            await _paid_streams(session, streams, today, all_streams),
         )
     )
     payments = [
