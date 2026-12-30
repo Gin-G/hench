@@ -4,7 +4,7 @@ Routes are mounted at root (no ``/api`` prefix): in the cluster the Traefik
 ``strip-api`` middleware rewrites ``/api/*`` -> ``/*`` before traffic reaches
 this service, and the Vite dev proxy does the same locally.
 
-Every route except /health requires a valid Cloudflare Access token for an
+Every route except /health and /webhook (signed by Plaid instead) requires a valid Cloudflare Access token for an
 allow-listed email; see access.py. Each email is its own user, who sees only
 their own data (tenancy.py), encrypted with their own key (keys.py).
 """

@@ -27,7 +27,9 @@ log = logging.getLogger("hench.access")
 
 # Kubelet probes hit the pod directly and never carry an Access token. The
 # response is only {"status", "plaid_env"}, so leaving it open leaks nothing.
-_OPEN_PATHS = frozenset({"/health"})
+# Plaid cannot sign in, so its webhook carries a signature of its own, checked
+# before anything else is read (plaid_webhook.py).
+_OPEN_PATHS = frozenset({"/health", "/webhook"})
 
 
 class AccessVerifier:

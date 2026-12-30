@@ -5,14 +5,18 @@ so the Item it names is looked up across users and synced as its owner.
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+import jwt
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .. import plaid_webhook as plaid_webhook_check
 from .. import tenancy, users
-from ..db import get_session
+from ..db import SessionLocal, get_session
 from ..models import Item, User
 from ..schemas import ItemOut, SyncResult
 from ..services.sync import (
@@ -58,33 +62,47 @@ async def trigger_sync(
 
 
 @router.post("/webhook")
-async def plaid_webhook(
-    request: Request, session: AsyncSession = Depends(get_session)
-) -> dict:
-    """Receive Plaid webhooks.
+async def plaid_webhook(request: Request, later: BackgroundTasks) -> dict:
+    """Receive Plaid webhooks. Open to the internet, so nothing is read from
+    one until its signature checks out. Plaid gives up after 10 seconds and
+    sends it again, so the work is done after answering."""
+    raw = await request.body()
+    try:
+        await asyncio.to_thread(
+            plaid_webhook_check.verify, request.headers.get("plaid-verification"), raw
+        )
+    except jwt.PyJWTError as exc:
+        log.warning("rejected webhook: %s", exc)
+        raise HTTPException(status_code=401, detail="Unauthorized") from exc
+    later.add_task(receive, json.loads(raw))
+    return {"status": "received"}
 
-    NOTE: webhook JWT verification (the ``Plaid-Verification`` header) is not
-    implemented — acceptable for a network-internal homelab deployment. Add
-    verification here before exposing this endpoint to the open internet.
-    """
-    body = await request.json()
-    webhook_type = body.get("webhook_type")
-    webhook_code = body.get("webhook_code")
+
+# One bank at a time: Plaid can send several for it at once.
+_busy: dict[str, asyncio.Lock] = {}
+
+
+async def receive(body: dict) -> dict:
+    """Act on a webhook as the owner of the Item it names."""
     item_id = body.get("item_id")
-    log.info("webhook type=%s code=%s item=%s", webhook_type, webhook_code, item_id)
-
+    log.info(
+        "webhook type=%s code=%s item=%s", body.get("webhook_type"), body.get("webhook_code"), item_id
+    )
     if not item_id:
         return {"status": "ignored"}
-
-    with tenancy.as_system():
-        owner_id = await session.scalar(select(Item.user_id).where(Item.item_id == item_id))
-        owner = await session.get(User, owner_id) if owner_id is not None else None
-    if owner is None:
-        log.warning("webhook for unknown item=%s", item_id)
-        return {"status": "unknown_item"}
-    await users.unlock(session, owner)
-    with tenancy.as_user(owner.id):
-        return await _handle_webhook(session, owner, body, item_id)
+    async with SessionLocal() as session:
+        with tenancy.as_system():
+            owner_id = await session.scalar(select(Item.user_id).where(Item.item_id == item_id))
+            owner = await session.get(User, owner_id) if owner_id is not None else None
+        if owner is None:
+            log.warning("webhook for unknown item=%s", item_id)
+            return {"status": "unknown_item"}
+        await users.unlock(session, owner)
+        async with _busy.setdefault(item_id, asyncio.Lock()):
+            with tenancy.as_user(owner.id):
+                done = await _handle_webhook(session, owner, body, item_id)
+                await session.commit()
+    return done
 
 
 async def _handle_webhook(
