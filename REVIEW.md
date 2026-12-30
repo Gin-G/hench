@@ -32,12 +32,6 @@ network restriction.
 never checked, so any POST with a known `item_id` can trigger a sync or mark an
 Item as needing re-auth.
 
-## Production Plaid readiness
-
-- `PLAID_REDIRECT_URI` is supported by `config.py` but never set by the chart.
-  OAuth institutions (most large US banks) will not link without a registered
-  redirect URI — this blocks real-bank linking, not just polish
-
 ## Smaller items
 
 Done; see IDEA.md.

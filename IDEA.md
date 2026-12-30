@@ -1,6 +1,6 @@
 ---
 status: deployed
-progress: 88
+progress: 91
 ---
 
 # Hench
@@ -81,8 +81,8 @@ liabilities populate immediately on link.
 - [x] Run tests and lint in CI ahead of the image build
 - [x] Request Plaid production access and write a production secret to hench/plaid
 - [x] Point PLAID_ENV at production, since production keys against the sandbox host return INVALID_API_KEYS
-- [ ] Register https://hench.nickknows.net as an allowed redirect URI in the Plaid dashboard
-- [ ] Set PLAID_REDIRECT_URI in the chart, without which OAuth banks will not link, but only after it is registered — an unregistered value fails with INVALID_FIELD
+- [x] Register https://hench.nickknows.net as an allowed redirect URI in the Plaid dashboard
+- [x] Set PLAID_REDIRECT_URI in the chart, without which OAuth banks will not link, but only after it is registered — an unregistered value fails with INVALID_FIELD
 - [x] Consent to the liabilities product via additional_consented_products before linking any bank, so no institution needs re-auth later
 - [x] Add balance columns to Account and populate them from /accounts/balance/get during sync
 - [x] Add a Liability model and populate it from /liabilities/get, tolerating institutions that do not support the product

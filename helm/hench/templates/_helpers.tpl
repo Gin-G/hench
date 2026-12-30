@@ -72,6 +72,10 @@ Plaid + Fernet secrets come from the ESO-managed config secret.
 {{- end }}
 - name: PLAID_COUNTRY_CODES
   value: {{ .Values.backend.env.PLAID_COUNTRY_CODES | quote }}
+# Where banks with their own login page send the browser back to. Must match an
+# allowed redirect URI in the Plaid dashboard exactly (no trailing slash).
+- name: PLAID_REDIRECT_URI
+  value: {{ printf "https://%s" .Values.frontend.fqdn | quote }}
 - name: PLAID_WEBHOOK_URL
   value: {{ printf "https://%s/api/webhook" .Values.frontend.fqdn | quote }}
 - name: CORS_ORIGINS

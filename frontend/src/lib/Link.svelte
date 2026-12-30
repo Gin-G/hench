@@ -1,11 +1,27 @@
 <script>
+  import { onMount } from "svelte";
   import { api } from "./api.js";
 
   // itemId set => Link "update mode" (re-auth an existing Item).
-  let { itemId = null, label = "Connect a bank", danger = false, onDone = () => {} } = $props();
+  // returned => the address a bank's own login page sent the browser back to;
+  // Plaid finishes the connection from it.
+  let { itemId = null, label = "Connect a bank", danger = false, returned = null, onDone = () => {} } = $props();
 
   let busy = $state(false);
   let error = $state(null);
+
+  // What was being connected, kept while the bank's login replaces this page.
+  // In localStorage because a bank's app can come back in a new tab.
+  const KEPT = "hench:plaid-link";
+  const forget = () => localStorage.removeItem(KEPT);
+
+  onMount(() => {
+    if (!returned) return;
+    let kept = null;
+    try { kept = JSON.parse(localStorage.getItem(KEPT)); } catch {}
+    if (kept?.token) open(kept);
+    else error = "Your bank sent you back, but the connection wasn't started in this browser. Please connect it again.";
+  });
 
   // Plaid's script comes from their server when the page opens. If that
   // failed (offline, a content blocker), try once more now.
@@ -22,21 +38,26 @@
     });
   }
 
-  async function open() {
+  // kept: carry on a connection that left for the bank's login page.
+  async function open(kept = null) {
+    const target = kept ? kept.itemId : itemId;
     busy = true;
     error = null;
     try {
       const Plaid = await plaid();
-      const { link_token } = await api.createLinkToken(itemId);
+      const token = kept?.token ?? (await api.createLinkToken(itemId)).link_token;
+      if (!kept) localStorage.setItem(KEPT, JSON.stringify({ token, itemId }));
       const handler = Plaid.create({
-        token: link_token,
+        token,
+        ...(kept ? { receivedRedirectUri: returned } : {}),
         onSuccess: async (public_token) => {
+          forget();
           try {
-            if (itemId) {
+            if (target) {
               // Update mode: token unchanged, just resync. Done either way,
               // so the header shows whether the connection came back.
               try {
-                await api.syncNow(itemId);
+                await api.syncNow(target);
               } finally {
                 onDone();
               }
@@ -52,6 +73,7 @@
           }
         },
         onExit: (err) => {
+          forget();
           busy = false;
           if (err) error = err.error_message || err.display_message || "Link exited";
         },
@@ -64,7 +86,7 @@
   }
 </script>
 
-<button class:primary={!itemId && !danger} class:danger onclick={open} disabled={busy}>
+<button class:primary={!itemId && !danger} class:danger onclick={() => open()} disabled={busy}>
   {busy ? "Opening…" : label}
 </button>
 {#if error}

@@ -91,7 +91,7 @@ Env (all in `backend/app/config.py`): `DATABASE_URL`, `PLAID_CLIENT_ID`, `PLAID_
 - Never rotate `fernet_key` casually: it encrypts Plaid access tokens, and replacing it orphans every linked Item (forces re-link).
 - Plaid issues a separate secret per environment; production keys against the sandbox host return `INVALID_API_KEYS`.
 - Products consented at Link time are fixed per Item; add new ones to `PLAID_ADDITIONAL_CONSENTED_PRODUCTS` before linking, or every bank needs update-mode re-auth.
-- `PLAID_REDIRECT_URI` must be registered in the Plaid dashboard before it is set, or Link fails with `INVALID_FIELD`.
+- `PLAID_REDIRECT_URI` must be registered in the Plaid dashboard before it is set, or Link fails with `INVALID_FIELD`. It is set from `frontend.fqdn`; the return trip (`?oauth_state_id=`) is picked up in `App.svelte` and finished by `Link.svelte`.
 - Plaid webhooks are currently blocked by Cloudflare Access and the API's JWT check, and the Plaid-Verification JWT is not verified; new transactions arrive only by the nightly sync and the daytime checks.
 - The Longmont portal fetch is rate-limited (one login per 6h, a day's backoff after a rejected password). Don't loop it.
 - Linking a bank that is already linked makes a new Item with new account and transaction ids. `/link/exchange` merges the old Item into it (`services/relink.py`); repairing a broken connection should go through update mode (the red Fix button) instead. For an Item that was doubled before the merge existed, run `python -m app.cli merge OLD NEW [--pair OLDMASK=NEWMASK]`. It is a dry run until you pass `--apply`.

@@ -13,6 +13,8 @@
   // ?view=bills opens a tab directly — the Gmail connect flow comes back
   // that way. The query string is then dropped so a reload starts clean.
   const params = new URLSearchParams(location.search);
+  // Back from a bank's login page: kept before the address is cleaned below.
+  const returned = params.has("oauth_state_id") ? location.href : null;
   let view = $state(
     ["sankey", "transactions", "budgets", "bills", "roadmap", "networth"].includes(params.get("view")) ? params.get("view") : "sankey"
   );
@@ -93,7 +95,7 @@
     {#each items as it (it.item_id)}
       <Bank item={it} onRemoved={refresh} />
     {/each}
-    <Link onDone={refresh} />
+    <Link {returned} onDone={refresh} />
     <button onclick={sync} disabled={syncing}>{syncing ? "Syncing…" : "Sync now"}</button>
     {#if me}<span class="who" title="Signed in; you see only your own accounts">{me.email}</span>{/if}
   </div>
