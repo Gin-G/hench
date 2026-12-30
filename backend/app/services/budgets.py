@@ -37,7 +37,7 @@ from ..schemas import (
 from . import notify
 from .bills import clean_name
 from .groups import _DETAILED, _PRIMARY, GROUPS, group_of
-from .sankey import _effective, own_flows
+from .sankey import effective, own_flows
 
 log = logging.getLogger("hench.budgets")
 
@@ -91,7 +91,7 @@ async def _spending(
     for t in kept:
         if t.date < start or Decimal(t.amount) <= 0:
             continue
-        out.append((t, group_of(*_effective(t))))
+        out.append((t, group_of(*effective(t))))
     return out
 
 

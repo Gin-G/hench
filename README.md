@@ -15,7 +15,6 @@ to K3s via ArgoCD.
 | `backend/` | FastAPI API, Plaid sync, Alembic migrations, sync CLI |
 | `frontend/` | Vite + Svelte SPA (Sankey + transactions) |
 | `helm/hench/` | Helm chart (api, frontend, nightly sync CronJob, CNPG, ESO) |
-| `deploy/argocd/` | ArgoCD Application manifest |
 
 ## Local development
 
@@ -34,7 +33,7 @@ Switch Plaid env with `PLAID_ENV=sandbox|production`.
 ## Deploy
 
 CI/CD: every push to `main` runs `.github/workflows/build-deploy.yml`, which
-builds and pushes `ncging/hench-backend` / `ncging/hench-frontend` tagged with
+runs the tests and, if they pass, builds and pushes `ncging/hench-backend` / `ncging/hench-frontend` tagged with
 the commit SHA, then commits the new tags into `helm/hench/values.yaml` —
 ArgoCD syncs the rollout from there. Requires the `DOCKERHUB_USERNAME` and
 `DOCKERHUB_TOKEN` repo secrets. Chart-only pushes skip the image build and go
@@ -43,7 +42,9 @@ straight to ArgoCD.
 The chart mirrors the homelab conventions in
 `Gin-G/argo-k8s-stuff` — Traefik ingress with an `/api` strip middleware,
 `letsencrypt-cloudflare` TLS, a CNPG `Cluster`, and ExternalSecrets from
-OpenBao. Add the app via `deploy/argocd/hench.yaml`.
+OpenBao through the `openbao-k8s-backend` ClusterSecretStore (Kubernetes auth, so
+no token in this namespace). The ArgoCD Application is `personal/templates/hench.yaml`
+in `Gin-G/argo-k8s-stuff`.
 
 OpenBao kv path `hench/plaid` must hold: `client_id`, `secret`, `fernet_key`
 (see `helm/hench/values.yaml → secrets`).

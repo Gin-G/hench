@@ -21,7 +21,7 @@ the user's accounts counts as coming in from it or going out to it.
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import timedelta
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +31,7 @@ from ..models import Account, Transaction
 from ..schemas import SankeyLink, SankeyNode, SankeyResponse
 from .bills import account_label
 from .groups import INCOME_SOURCES, OTHER, TRANSFERS, group_of, income_source_of
+from .schedule import month_bounds
 
 INCOME_NODE = "Income"
 SAVINGS_NODE = "Savings / Unspent"
@@ -48,22 +49,21 @@ _ITEMS_PER_GROUP = 5
 _PAIR_WINDOW = timedelta(days=4)
 
 
-def _month_bounds(month: str) -> tuple[date, date]:
-    """'YYYY-MM' -> (first day, first day of next month)."""
-    year, mon = (int(p) for p in month.split("-"))
-    start = date(year, mon, 1)
-    end = date(year + 1, 1, 1) if mon == 12 else date(year, mon + 1, 1)
-    return start, end
+def effective(txn: Transaction) -> tuple[str, str]:
+    """(primary, detailed) in force: the user's correction, else a rule's, else Plaid's.
 
-
-def _effective(txn: Transaction) -> tuple[str, str]:
+    One without a detailed category stands for its primary. Plaid's detailed
+    category goes with Plaid's primary only: a "Travel" rule on something
+    Plaid calls groceries must not still count as groceries.
+    """
     if txn.override is not None:
         primary = txn.override.category_primary
-        detailed = txn.override.category_detailed or primary
-    else:
-        primary = txn.category_primary or txn.pfc_primary or UNCATEGORIZED
-        detailed = txn.category_detailed or txn.pfc_detailed or primary
-    return primary, detailed
+        return primary, txn.override.category_detailed or primary
+    primary = txn.category_primary or txn.pfc_primary or UNCATEGORIZED
+    detailed = txn.category_detailed
+    if not detailed and primary == txn.pfc_primary:
+        detailed = txn.pfc_detailed
+    return primary, detailed or primary
 
 
 def _internal_transfers(
@@ -82,13 +82,13 @@ def _internal_transfers(
         t
         for t in txns
         if t.amount > 0
-        and _effective(t)[0] in TRANSFER_PRIMARIES | {_PAYMENT_PRIMARY}
+        and effective(t)[0] in TRANSFER_PRIMARIES | {_PAYMENT_PRIMARY}
     ]
     ins = [
         t
         for t in txns
         if t.amount < 0
-        and (_effective(t)[0] in TRANSFER_PRIMARIES or t.account_id in debt_accounts)
+        and (effective(t)[0] in TRANSFER_PRIMARIES or t.account_id in debt_accounts)
     ]
     # Closest pairs first, not earliest outs first: otherwise a $1,000 paid
     # to one card can claim the $1,000 another card received three days
@@ -141,7 +141,7 @@ def own_flows(
 
 
 async def build_sankey(session: AsyncSession, month: str) -> SankeyResponse:
-    start, end = _month_bounds(month)
+    start, end = month_bounds(month)
     # A few days either side, so a transfer that posts across the month
     # boundary still finds its other half. Twice the window, so that half's
     # own closer match is there to claim it: a card credited on Oct 2 and
@@ -173,7 +173,7 @@ async def build_sankey(session: AsyncSession, month: str) -> SankeyResponse:
             source = (
                 f"From {via[txn.transaction_id]}"
                 if txn.transaction_id in via
-                else income_source_of(*_effective(txn), txn.name)
+                else income_source_of(*effective(txn), txn.name)
             )
             by_source[source] += -amount
         elif amount > 0:  # money out
@@ -181,7 +181,7 @@ async def build_sankey(session: AsyncSession, month: str) -> SankeyResponse:
             if txn.transaction_id in via:
                 group, item = TRANSFERS, f"To {via[txn.transaction_id]}"
             else:
-                group, item = group_of(*_effective(txn))
+                group, item = group_of(*effective(txn))
             by_group[group] += amount
             by_item[group][item] += amount
 

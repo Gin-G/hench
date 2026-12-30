@@ -91,6 +91,22 @@
   const monthly = $derived((data?.debts ?? []).reduce((s, d) => s + payment(d), 0) + amount(extra));
   const planMonthly = $derived((data?.debts ?? []).reduce((s, d) => s + planPayment(d), 0));
 
+  // Where a month's money goes. A what-if moves the debt part from next month
+  // on; what is sent just once is not a monthly amount.
+  const split = $derived.by(() => {
+    const m = data?.month;
+    if (!m) return null;
+    const more = monthly - planMonthly;
+    const parts = [
+      ["Bills", Number(m.bills), HUES[0]],
+      ["Debt, mortgage included", Number(m.debt) + more, HUES[1]],
+      ["Savings", Number(m.savings), HUES[2]],
+      ["Everyday spending", Number(m.everyday), HUES[3]],
+    ].map(([name, value, color]) => ({ name, value: Math.max(value, 0), color }));
+    return { income: Number(m.income), parts, left: Number(m.left) - more, planLeft: Number(m.left) };
+  });
+  const share = (v) => (split.income > 0 ? Math.min(Math.max(v / Math.max(split.income, split.income - split.left), 0), 1) * 100 : 0);
+
   const hasTypical = $derived(cards.some((d) => d.typical_payment != null || d.typical_charges != null));
   const noRate = $derived((data?.debts ?? []).filter((d) => d.rate == null));
   const monthOf = (d) => fmtDate(d, { month: "short", year: "numeric" });
@@ -298,6 +314,31 @@
     </div>
   </section>
 
+  {#if split}
+    <section class="panel split">
+      <div class="head">
+        <h2>Where a month's money goes</h2>
+        <span class="left" class:bad={split.left < 0}>
+          {split.left < 0 ? `${whole(-split.left)} short` : `${whole(split.left)} left over`}
+          {#if trying}<span class="sub">{@render versus(split.left, split.planLeft, "more")}</span>{/if}
+        </span>
+      </div>
+      <div class="bar" aria-hidden="true">
+        {#each split.parts as p}<span style:width="{share(p.value)}%" style:background={p.color}></span>{/each}
+      </div>
+      <ul>
+        <li><span class="swatch none"></span>Income <strong>{whole(split.income)}</strong></li>
+        {#each split.parts as p}
+          <li><span class="swatch" style:background={p.color}></span>{p.name} <strong>{whole(p.value)}</strong></li>
+        {/each}
+      </ul>
+      <p class="note">
+        An average of the months ahead, from your detected paychecks. Everyday spending is what you usually spend
+        straight from your bank accounts; what goes on a card counts through that card's payment.
+      </p>
+    </section>
+  {/if}
+
   {#if data.missing.length || noRate.length}
     <section class="panel gaps">
       <h2>Missing from this picture</h2>
@@ -492,6 +533,34 @@
     background: var(--accent-dim);
     border-color: var(--accent);
     color: var(--accent);
+  }
+  .split .left {
+    font-size: 1.2rem;
+    font-weight: 600;
+  }
+  .split .left .sub {
+    margin-left: 0.5rem;
+    font-weight: 400;
+  }
+  .split .bar {
+    display: flex;
+    gap: 2px;
+    height: 14px;
+    margin: 0.7rem 0;
+    border-radius: 4px;
+    overflow: hidden;
+    background: var(--panel-2);
+  }
+  .split ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem 1.4rem;
+    margin: 0 0 0.6rem;
+    padding: 0;
+    list-style: none;
+  }
+  .swatch.none {
+    display: none;
   }
   .chart {
     height: 380px;

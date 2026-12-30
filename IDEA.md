@@ -1,6 +1,6 @@
 ---
 status: deployed
-progress: 75
+progress: 88
 ---
 
 # Hench
@@ -27,7 +27,7 @@ That decomposes into a cash-flow forecast engine plus the data it needs:
 | Current balances | `/accounts/balance/get` | built — `Account` balance columns, `GET /accounts` |
 | Bills, due dates, APR, minimum payments | `/liabilities/get` | built — `Liability`, nested on `GET /accounts` |
 | Paydays and subscriptions | `/transactions/recurring/get` | built — `RecurringStream`, `GET /recurring`; stays empty until ~90d of history |
-| Leftover after overpaying | derived amortization | not started — the remaining piece |
+| Leftover after overpaying | derived amortization | built — Roadmap tab, `POST /roadmap`; dated balances in `GET /ledger` |
 
 Two ordering constraints matter. The products requested at Link time govern what
 an Item can pull, so `liabilities` must be consented **before** any bank is
@@ -68,17 +68,17 @@ liabilities populate immediately on link.
 - [x] Merge a bank linked again from scratch into its old Item, so a re-link does not double every account, paycheck and payment (`python -m app.cli merge` for one already doubled)
 - [x] Send budget alerts by percent spent (50, 75, 85, 90, 95, 100 and beyond) and check for new transactions several times a day
 - [x] Plan for cards whose autopay pays the full statement, not the last amount paid
-- [ ] Drop the unused alerted_transactions table once the percent-based budget alerts have rolled out
+- [x] Drop the unused alerted_transactions table once the percent-based budget alerts have rolled out
 - [x] Let payroll send the payday savings straight to the savings account, from a set first split paycheck
 - [x] Put a set amount into savings every payday on top of the bills paid from it, kept back from those bills as it builds up
 - [x] Keep recurring payments the new connection has not detected yet when a bank is re-linked, follow them from transactions, and let Plaid's own stream take over once it finds them
 - [x] Fix sync_all error handling, which leaves the session in pending-rollback so one bad Item fails the rest
-- [ ] Make category filtering honour overrides instead of matching only category_primary and pfc_primary
-- [ ] Add a way to create rules, since the Rule table and categorize() exist but nothing writes to them
-- [ ] Add a recategorize backfill CLI, because rules currently apply only at sync time
-- [ ] Add a ScheduledBackup for CNPG, since spec.backup is set but nothing triggers a snapshot
-- [ ] Add backend tests for categorize, build_sankey, _asyncpg_url and sync upsert idempotency
-- [ ] Run tests and lint in CI ahead of the image build
+- [x] Make category filtering honour overrides instead of matching only category_primary and pfc_primary
+- [x] Add a way to create rules, since the Rule table and categorize() exist but nothing writes to them
+- [x] Add a recategorize backfill CLI, because rules currently apply only at sync time
+- [x] Add a ScheduledBackup for CNPG, since spec.backup is set but nothing triggers a snapshot
+- [x] Add backend tests for categorize, build_sankey, _asyncpg_url and sync upsert idempotency
+- [x] Run tests and lint in CI ahead of the image build
 - [x] Request Plaid production access and write a production secret to hench/plaid
 - [x] Point PLAID_ENV at production, since production keys against the sandbox host return INVALID_API_KEYS
 - [ ] Register https://hench.nickknows.net as an allowed redirect URI in the Plaid dashboard
@@ -92,25 +92,26 @@ liabilities populate immediately on link.
 - [x] Read the City of Longmont utility bill from its customer portal (no API; login from OpenBao hench/longmont), rate limited to one login per 6h and a day after a rejected password, with the due date estimated from payment history when the portal states none
 - [x] Add /plan: checking less what is due before the next paycheck, plus the 30-day low point as the amount safe to send to the highest-APR debt
 - [x] Read the Xcel gas bill from its "Reminder for your upcoming bill" emails over read-only Gmail OAuth (connected from the UI, token Fernet-encrypted), since Xcel's portal sits behind reCAPTCHA Enterprise
-- [ ] Register the Google OAuth client (hench/google in OpenBao) and connect Gmail from the Bills tab
-- [ ] Add a /forecast endpoint projecting dated cash events and a running balance to a horizon — /plan's low-point walk is the first cut of this
-- [ ] Add an extra-payment what-if over the forecast, returning payoff date, interest saved and cash left over
-- [ ] Add an allocation view for splitting income across bills, debt and savings
+- [x] Register the Google OAuth client (hench/google in OpenBao) and connect Gmail from the Bills tab
+- [x] Add a /forecast endpoint projecting dated cash events and a running balance to a horizon — /plan's low-point walk is the first cut of this
+- [x] Add an extra-payment what-if over the forecast, returning payoff date, interest saved and cash left over
+- [x] Add an allocation view for splitting income across bills, debt and savings
 - [x] Surface the Plaid error_code and error_message on ApiException instead of an unhandled 500, which made INVALID_API_KEYS opaque to the UI
-- [ ] Add an unlink endpoint and UI, as Items cannot be removed once linked
+- [x] Add an unlink endpoint and UI, as Items cannot be removed once linked
 - [x] Add an accounts endpoint, since /transactions takes account_id but nothing lists accounts
-- [ ] Break out income sources in the Sankey, where Income is a stub node with no inbound links
-- [ ] Fix the Mapped[float] annotation on Transaction.amount, which is Numeric(14,2) and already yields Decimal at runtime — the lie is the annotation, not the storage
-- [ ] Decide whether money crosses the API as a string rather than a float, since TransactionOut.amount and SankeyResponse coerce Decimal to float at the Pydantic boundary; harmless for a Sankey, lossy for amortization done client-side
-- [ ] Surface or drop pfc_confidence, which is stored and never used
-- [ ] Handle the Plaid Link CDN script failing to load, where undefined window.Plaid throws a raw TypeError
-- [ ] Replace $effect with onMount in App.svelte and surface loadMeta errors
-- [ ] Promote _month_bounds out of services.sankey, imported privately by routers.transactions
-- [ ] Fix the README pointer to deploy/argocd/hench.yaml, which lives in argo-k8s-stuff at personal/templates/hench.yaml
-- [ ] Drop the non-existent deploy/** path from build-deploy.yml paths-ignore
-- [ ] Update the README ESO section for the openbao-k8s-backend ClusterSecretStore
+- [x] Break out income sources in the Sankey, where Income is a stub node with no inbound links
+- [x] Fix the Mapped[float] annotation on Transaction.amount, which is Numeric(14,2) and already yields Decimal at runtime — the lie is the annotation, not the storage
+- [x] Decide whether money crosses the API as a string rather than a float, since TransactionOut.amount and SankeyResponse coerce Decimal to float at the Pydantic boundary; harmless for a Sankey, lossy for amortization done client-side
+- [x] Surface or drop pfc_confidence, which is stored and never used
+- [x] Handle the Plaid Link CDN script failing to load, where undefined window.Plaid throws a raw TypeError
+- [x] Replace $effect with onMount in App.svelte and surface loadMeta errors
+- [x] Promote _month_bounds out of services.sankey, imported privately by routers.transactions
+- [x] Fix the README pointer to deploy/argocd/hench.yaml, which lives in argo-k8s-stuff at personal/templates/hench.yaml
+- [x] Drop the non-existent deploy/** path from build-deploy.yml paths-ignore
+- [x] Update the README ESO section for the openbao-k8s-backend ClusterSecretStore
 - [x] Stop one lender's payment marking another's as paid when the amounts are within 2%, which dropped a loan payment from the plan and overstated what was safe to send
 - [x] Project cards paid at the minimum past the current cycle, instead of leaving those months out
 - [ ] Put every debt in one list with balance and rate (mortgage and unlinked loans included), since Total debt and Net worth leave them out
-- [ ] Add typical everyday card and checking spending to the forecast
+- [x] Add typical everyday card and checking spending to the forecast
 - [x] Add a Roadmap tab projecting each card, loan and savings balance by month, as lines or stacked, with what-if payments and spending for each debt
+- [ ] Let corrections and rules pick the detailed category (Groceries), not just the broad one (Food And Drink), which the chart files under Coffee & Treats

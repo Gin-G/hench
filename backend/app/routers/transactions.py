@@ -4,7 +4,7 @@ from __future__ import annotations
 from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -15,19 +15,21 @@ from ..schemas import (
     TransactionList,
     TransactionOut,
 )
-from ..services.sankey import _month_bounds
+from ..services.sankey import UNCATEGORIZED, effective
+from ..services.schedule import month_bounds
 
 router = APIRouter(prefix="/transactions", tags=["transactions"])
 
 
+# Plaid's own confidence levels under which a category is worth a look.
+_UNSURE = {"LOW", "UNKNOWN"}
+
+
 def _to_out(txn: Transaction) -> TransactionOut:
     overridden = txn.override is not None
-    if overridden:
-        primary = txn.override.category_primary
-        detailed = txn.override.category_detailed
-    else:
-        primary = txn.category_primary or txn.pfc_primary
-        detailed = txn.category_detailed or txn.pfc_detailed
+    primary, detailed = effective(txn)
+    if primary == UNCATEGORIZED:
+        primary = detailed = None
     return TransactionOut(
         transaction_id=txn.transaction_id,
         account_id=txn.account_id,
@@ -41,6 +43,11 @@ def _to_out(txn: Transaction) -> TransactionOut:
         pfc_primary=txn.pfc_primary,
         pfc_detailed=txn.pfc_detailed,
         is_overridden=overridden,
+        # Only while Plaid's guess is what is shown.
+        is_unsure=primary is not None
+        and not overridden
+        and primary == txn.pfc_primary
+        and txn.pfc_confidence in _UNSURE,
     )
 
 
@@ -57,7 +64,7 @@ async def list_transactions(
     session: AsyncSession = Depends(get_session),
 ) -> TransactionList:
     if month:
-        start, end = _month_bounds(month)
+        start, end = month_bounds(month)
 
     conditions = []
     if start is not None:
@@ -67,14 +74,23 @@ async def list_transactions(
     if account_id:
         conditions.append(Transaction.account_id == account_id)
     if category:
-        # Match against the effective category: override wins, else stored.
+        # The category in force, as services.sankey.effective: a correction
+        # wins over a rule, which wins over Plaid.
         conditions.append(
-            or_(
-                Transaction.category_primary == category,
-                Transaction.pfc_primary == category,
+            func.coalesce(
+                CategoryOverride.category_primary,
+                Transaction.category_primary,
+                Transaction.pfc_primary,
             )
+            == category
         )
-    base = select(Transaction).where(*conditions)
+    base = (
+        select(Transaction)
+        .outerjoin(
+            CategoryOverride, CategoryOverride.transaction_id == Transaction.transaction_id
+        )
+        .where(*conditions)
+    )
     ordered = base.options(selectinload(Transaction.override)).order_by(
         Transaction.date.desc(), Transaction.transaction_id
     )

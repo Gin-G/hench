@@ -243,7 +243,7 @@ class Transaction(Owned, Base):
     )
     # Plaid convention: positive = money out of the account (spending),
     # negative = money in (income/deposits).
-    amount: Mapped[float] = mapped_column(Numeric(14, 2), nullable=False)
+    amount: Mapped[Decimal] = mapped_column(Money, nullable=False)
     iso_currency_code: Mapped[str | None] = mapped_column(String, nullable=True)
     date: Mapped[date] = mapped_column(Date, index=True, nullable=False)
     authorized_date: Mapped[date | None] = mapped_column(Date, nullable=True)
@@ -660,7 +660,8 @@ class OAuthToken(Owned, Base):
 
 
 class Rule(Owned, Base):
-    """Merchant-pattern -> category mapping, applied during sync.
+    """Merchant-pattern -> category mapping, applied during sync and, when the
+    rules change, to everything already here (services.rules.recategorize).
 
     ``match_type`` is "contains" (case-insensitive substring) or "regex".
     Matched against merchant_name, falling back to the transaction name.
@@ -670,7 +671,8 @@ class Rule(Owned, Base):
     __tablename__ = "rules"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    pattern: Mapped[str] = mapped_column(String, nullable=False)
+    # Encrypted like the names it is matched against: it says where they shop.
+    pattern: Mapped[str] = mapped_column(Encrypted, nullable=False)
     match_type: Mapped[str] = mapped_column(String, default="contains", nullable=False)
     category_primary: Mapped[str] = mapped_column(String, nullable=False)
     category_detailed: Mapped[str | None] = mapped_column(String, nullable=True)

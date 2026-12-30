@@ -28,6 +28,7 @@ from .routers import (
     link,
     networth,
     oauth,
+    rules,
     sankey,
     sync,
     transactions,
@@ -106,6 +107,7 @@ app.include_router(link.router)
 app.include_router(sync.router)
 app.include_router(transactions.router)
 app.include_router(sankey.router)
+app.include_router(rules.router)
 app.include_router(accounts.router)
 app.include_router(bills.router)
 app.include_router(networth.router)

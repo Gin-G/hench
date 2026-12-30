@@ -7,12 +7,28 @@
   let busy = $state(false);
   let error = $state(null);
 
+  // Plaid's script comes from their server when the page opens. If that
+  // failed (offline, a content blocker), try once more now.
+  function plaid() {
+    if (window.Plaid) return Promise.resolve(window.Plaid);
+    return new Promise((resolve, reject) => {
+      const failed = () =>
+        reject("Couldn't load Plaid, which connects your bank. Check your connection, or allow cdn.plaid.com in your ad blocker.");
+      const script = document.createElement("script");
+      script.src = "https://cdn.plaid.com/link/v2/stable/link-initialize.js";
+      script.onload = () => (window.Plaid ? resolve(window.Plaid) : failed());
+      script.onerror = failed;
+      document.head.append(script);
+    });
+  }
+
   async function open() {
     busy = true;
     error = null;
     try {
+      const Plaid = await plaid();
       const { link_token } = await api.createLinkToken(itemId);
-      const handler = window.Plaid.create({
+      const handler = Plaid.create({
         token: link_token,
         onSuccess: async (public_token) => {
           try {

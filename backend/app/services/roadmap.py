@@ -33,7 +33,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from ..models import Account, Bill, RecurringStream, Transaction
-from ..schemas import MissingDebt, RoadmapDebt, RoadmapResponse, RoadmapSavings
+from ..schemas import (
+    LedgerEntry,
+    MissingDebt,
+    RoadmapDebt,
+    RoadmapMonth,
+    RoadmapResponse,
+    RoadmapSavings,
+)
 from .bills import (
     CENT,
     ZERO,
@@ -52,6 +59,7 @@ from .bills import (
     stream_amount,
 )
 from .ledger import build_ledger
+from .sankey import effective, own_flows
 from .schedule import PLAID_FREQUENCIES, add_months, occurrences
 
 # Interest a card charges is worked out here, so the detected stream of past
@@ -253,6 +261,106 @@ def _due_in(ends: list[date], first: date, frequency: str) -> list[list[date]]:
         if i is not None:
             out[i].append(on)
     return out
+
+
+# How far apart the two sides of a recurring move between accounts can be.
+_SAME_MOVE = timedelta(days=4)
+# Categories the plan already counts as a debt or a bill.
+_PLANNED = {"LOAN_PAYMENTS", "RENT_AND_UTILITIES"}
+
+
+def split_month(
+    entries: list[LedgerEntry],
+    debt_keys: set[str],
+    debt_streams: set[str],
+    first: date,
+    last: date,
+    months: int,
+    everyday: Decimal = ZERO,
+) -> RoadmapMonth | None:
+    """Average income a month between two dates, and what it goes on."""
+    income = bills = debt = savings = ZERO
+    within = [e for e in entries if first <= e.date <= last and e.amount is not None]
+    if not any(e.kind == "paycheck" for e in within):
+        return None
+    out = [
+        e for e in within
+        if e.kind == "payment" and e.payment.pay_from == "cash" and not e.payment.paid
+    ]
+    for e in within:
+        if e.kind == "transfer":
+            # Money moved between the user's own accounts is on both sides.
+            same = next(
+                (o for o in out if o.amount == e.amount and abs(o.date - e.date) <= _SAME_MOVE
+                 and o.from_key != e.to_key and o.to_key is None),
+                None,
+            )
+            if same is not None:
+                out.remove(same)
+            else:
+                income += e.amount
+        elif e.kind == "paycheck":
+            income += e.amount
+        elif e.kind == "save":
+            savings += e.amount
+            if e.from_key is None:
+                income += e.amount  # sent by payroll, so not in the paycheck
+    for e in out:
+        if e.to_key in debt_keys or e.payment.ref_id in debt_streams:
+            debt += e.amount
+        else:
+            bills += e.amount
+
+    def each(x: Decimal) -> Decimal:
+        return (x / months).quantize(CENT)
+    parts = [each(x) for x in (income, bills, debt, savings)]
+    return RoadmapMonth(
+        income=parts[0], bills=parts[1], debt=parts[2], savings=parts[3], everyday=everyday,
+        left=parts[0] - parts[1] - parts[2] - parts[3] - everyday,
+    )
+
+
+async def _everyday(
+    session: AsyncSession, accounts: list[Account], bills: list[Bill], today: date
+) -> Decimal:
+    """What a typical month spends straight from bank accounts on things the
+    plan does not list: groceries by debit card, cash, Venmo."""
+    first = today.replace(day=1)
+    since = add_months(first, -3)
+    txns = (
+        await session.scalars(
+            select(Transaction)
+            .where(Transaction.date >= since - 2 * _SAME_MOVE, Transaction.date < first + 2 * _SAME_MOVE)
+            .options(selectinload(Transaction.override))
+        )
+    ).all()
+    listed: set[str] = set()
+    for ids in (
+        await session.scalars(
+            select(RecurringStream.transaction_ids).where(RecurringStream.direction == "outflow")
+        )
+    ).all():
+        listed.update(ids or [])
+    banks = {a.account_id for a in accounts if a.type == "depository"}
+    billed = [(b.amount, _words(b.name)) for b in bills]
+    spent = [ZERO] * 3
+    for t in own_flows(list(txns), accounts)[0]:
+        if (
+            t.amount <= 0
+            or t.pending
+            or t.account_id not in banks
+            or t.transaction_id in listed
+            or not since <= t.date < first
+            or effective(t)[0] in _PLANNED
+            # A local shop can share a word with the city's bill, but not the amount too.
+            or any(
+                t.amount == amount and words & (_words(t.name) | _words(t.merchant_name))
+                for amount, words in billed
+            )
+        ):
+            continue
+        spent[(t.date.year - since.year) * 12 + t.date.month - since.month] += t.amount
+    return median(spent)
 
 
 async def build_roadmap(
@@ -473,6 +581,17 @@ async def build_roadmap(
         and not _is_mortgage(s)
     ]
 
+    year = min(months, 12)
+    month = split_month(
+        ledger.entries,
+        {b.key for b in ledger.accounts if b.kind == "debt"},
+        {s.stream_id for s in streams if _is_loan_payment(s) or s.commitment == "debt"},
+        ends[0] + timedelta(days=1),
+        ends[year],
+        year,
+        await _everyday(session, list(accounts.values()), list(bills.values()), today),
+    )
+
     def total(group: str) -> list[Decimal]:
         lines = [plan.balances[d.ref_id] for d in out if d.group == group]
         return [sum(col, ZERO) for col in zip(*lines)] if lines else [ZERO] * (len(ends) + 1)
@@ -486,4 +605,5 @@ async def build_roadmap(
         plan_loans=total("loans"),
         plan_interest=sum(plan.interest.values(), ZERO),
         missing=missing,
+        month=month,
     )

@@ -1,12 +1,13 @@
 """Pydantic request/response models for the frontend API."""
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 from decimal import Decimal
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 # --- Link ------------------------------------------------------------------
@@ -38,6 +39,15 @@ class ItemOut(BaseModel):
     institution_name: str | None
     status: str
     last_synced_at: datetime | None
+
+
+class ItemContents(BaseModel):
+    """What goes with a bank when it is removed."""
+
+    institution_name: str | None
+    accounts: list[str]
+    transactions: int
+    since: date | None
 
 
 # --- Accounts, balances, liabilities ---------------------------------------
@@ -476,11 +486,65 @@ class TransactionOut(BaseModel):
     pfc_primary: str | None
     pfc_detailed: str | None
     is_overridden: bool
+    # Plaid itself was not sure of the category shown.
+    is_unsure: bool = False
 
 
 class TransactionList(BaseModel):
     total: int
     transactions: list[TransactionOut]
+
+
+class RuleIn(BaseModel):
+    """File everything whose merchant or name contains ``pattern`` under a
+    category."""
+
+    pattern: str = Field(min_length=2, max_length=200)
+    match_type: Literal["contains", "regex"] = "contains"
+    category_primary: str = Field(min_length=1, max_length=100)
+    category_detailed: str | None = Field(default=None, max_length=100)
+
+    @field_validator("pattern", "category_primary")
+    @classmethod
+    def _not_blank(cls, v: str) -> str:
+        v = v.strip()
+        if len(v) < 2:
+            raise ValueError("too short")
+        return v
+
+    @model_validator(mode="after")
+    def _regex_compiles(self) -> "RuleIn":
+        if self.match_type == "regex":
+            try:
+                re.compile(self.pattern)
+            except re.error as e:
+                raise ValueError(f"not a valid regular expression: {e}") from e
+        return self
+
+
+class RuleOut(BaseModel):
+    id: int
+    pattern: str
+    match_type: str
+    category_primary: str
+    category_detailed: str | None
+    enabled: bool
+    # Transactions it files now. A rule higher up may have claimed some it
+    # would match.
+    count: int
+
+
+class RuleChange(BaseModel):
+    rules: list[RuleOut]
+    # Transactions, of any date, whose category changed because of it.
+    changed: int
+
+
+class RuleMatches(BaseModel):
+    total: int
+    # Of those, the ones corrected by hand, which stay as they are.
+    corrected: int
+    names: list[str]
 
 
 class OverrideRequest(BaseModel):
@@ -825,6 +889,23 @@ class MissingDebt(BaseModel):
     payment: Decimal | None = None
 
 
+class RoadmapMonth(BaseModel):
+    """Where a typical month's income goes under the plan, before any what-if:
+    the average of the next full months, up to a year of them."""
+
+    income: Decimal
+    # Paid from the bank; what is charged to a card is in that card's payment.
+    bills: Decimal
+    # Cards, loans and the mortgage.
+    debt: Decimal
+    savings: Decimal
+    # Spent straight from bank accounts on nothing above: the middle one of
+    # the last three full months.
+    everyday: Decimal
+    # Negative when more goes out than comes in.
+    left: Decimal
+
+
 class RoadmapResponse(BaseModel):
     # Today, then the end of this month and of each one after.
     dates: list[date]
@@ -837,3 +918,5 @@ class RoadmapResponse(BaseModel):
     plan_loans: list[Decimal]
     plan_interest: Decimal
     missing: list[MissingDebt]
+    # Null when no paychecks are known yet.
+    month: RoadmapMonth | None = None

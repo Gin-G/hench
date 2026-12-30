@@ -16,15 +16,15 @@ This app holds real bank data in production (Plaid production env). Treat auth, 
 
 ```
 backend/app/main.py        FastAPI app (routes served at root, no /api prefix)
-backend/app/routers/       accounts, transactions, sankey, link (Plaid Link), sync (+ webhook), bills, budgets, networth, oauth (Google)
+backend/app/routers/       accounts, rules, transactions, sankey, link (Plaid Link), sync (+ webhook), bills, budgets, networth, oauth (Google)
 backend/app/services/      sync/enrich (Plaid), sankey, rules, bills, plan, roadmap, budgets, networth, longmont + xcel (utility bills), google, notify (ntfy)
 backend/app/config.py      All settings, env-driven (see Run locally)
 backend/app/tenancy.py     Session hook that scopes every query to the signed-in user
 backend/app/access.py      Cloudflare Access JWT verification
 backend/app/keys.py, crypto.py   Per-user data keys (OpenBao Transit or local Fernet) and field encryption
-backend/app/cli.py         `python -m app.cli {sync,check,longmont,xcel,encrypt,keys,users,merge}`
+backend/app/cli.py         `python -m app.cli {sync,check,longmont,xcel,encrypt,recategorize,keys,users,merge}`
 backend/app/certs/         Public Sectigo intermediate cert; the Longmont portal omits it from its chain, so longmont.py adds it
-backend/alembic/versions/  Numbered migrations 0001_... to 0017_...
+backend/alembic/versions/  Numbered migrations 0001_... to 0022_...
 frontend/src/              App.svelte + lib/*.svelte views, lib/api.js
 helm/hench/                Chart: backend, frontend, sync CronJob, CNPG cluster, ExternalSecrets, ingress/middleware, NetworkPolicy, ntfy
 REVIEW.md                  Security/code review notes and design decisions
@@ -46,7 +46,15 @@ Backend deps: `backend/requirements.txt`. Frontend: `cd frontend && npm ci`.
 
 ## Test
 
-`cd backend && python -m unittest discover -s tests -t .` (stdlib only, no database). It covers payment projection in `services/bills.py` and the month-by-month walk in `services/roadmap.py` so far. No linter/formatter config; CI does not run tests before building images. REVIEW.md lists the next targets: `services/rules.categorize`, `services/sankey.build_sankey`, `db._asyncpg_url`, sync upsert idempotency.
+```sh
+cd backend
+pip install -r requirements.txt -r requirements-test.txt
+ruff check .
+docker run -d --rm --name hench-test -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=hench_test -p 127.0.0.1:5433:5432 postgres:16
+HENCH_TEST_DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5433/hench_test python -m unittest discover -s tests -t . -b
+```
+
+Without `HENCH_TEST_DATABASE_URL` the database tests (`tests/support.py`: rules, categories, chart, sync, removing a bank, monthly split) are skipped. They wipe that database, so its name must contain "test". CI runs them, `ruff` and the frontend build before any image is built, on pull requests too. There are no frontend tests.
 
 ## Run locally
 
@@ -72,6 +80,8 @@ Env (all in `backend/app/config.py`): `DATABASE_URL`, `PLAID_CLIENT_ID`, `PLAID_
 - Every query must run with a user in scope (`tenancy.py`); a query without one fails by design. New user-owned tables need the same scoping, and identifying text columns need per-user encryption (see `crypto.py`/`keys.py`; amounts and dates stay plaintext so SQL can sum them).
 - Plaid natural keys (`item_id`, `account_id`, `transaction_id`) are primary keys, which keeps sync idempotent.
 - Plaid sign convention is kept: positive = money out. `services/sankey.py` depends on it.
+- The category in force is `services.sankey.effective`: a correction by hand, then a rule, then Plaid. Use it rather than reading the columns. Any change to the rules refiles every transaction (`services/rules.recategorize`).
+- Money is Decimal (a string in JSON) wherever it feeds a calculation; transactions and the Sankey send floats, for display only.
 - Manual corrections (category overrides, account `nickname`, `hidden`) live where sync never writes them.
 - API routes at root; `/api` is stripped by Traefik in-cluster and by Vite locally. Change both or neither.
 - Image tags in `helm/hench/values.yaml` are written by CI; don't hand-edit them.

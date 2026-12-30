@@ -32,81 +32,15 @@ network restriction.
 never checked, so any POST with a known `item_id` can trigger a sync or mark an
 Item as needing re-auth.
 
-## `sync_all` cannot actually survive a failing Item
-
-```python
-except Exception:  # noqa: BLE001 - one bad item shouldn't stop the rest
-```
-
-The intent doesn't hold: the exception leaves the `AsyncSession` in a
-pending-rollback state, so every subsequent `sync_item` on that session fails
-too. One bad Item takes down the whole nightly run. Fix by rolling back (or
-using a fresh session) per Item.
-
-## Category filtering ignores overrides
-
-`GET /transactions?category=` is documented as "effective primary category" but
-matches only `category_primary` / `pfc_primary`. A transaction whose category
-comes from a `CategoryOverride` won't match its own displayed category. Needs
-an outer join to `category_overrides` in the filter.
-
-## The rules engine has no way to create rules
-
-`Rule`, `load_rules()` and `categorize()` are implemented and wired into sync,
-but nothing writes to the `rules` table — no router, no CLI subcommand, no
-seed. The feature is unreachable without hand-written SQL.
-
-Rules are applied **only at sync time**, so adding a rule doesn't recategorize
-existing rows. Wants a `python -m app.cli recategorize` backfill alongside
-whatever creates rules.
-
-## CNPG backups are configured but never taken
-
-`cnpg-cluster.yaml` sets `spec.backup.volumeSnapshot` with a retention policy,
-but there's no `ScheduledBackup` resource and no manual `Backup`, so nothing
-triggers one. Add a `ScheduledBackup` to the chart, then verify a snapshot
-actually lands.
-
-## Few tests, no lint
-
-`backend/tests/` covers only payment projection and the roadmap (unittest), no frontend test setup,
-and `build-deploy.yml` goes straight to building images. Highest-value targets,
-roughly in order:
-
-- `services/rules.categorize` — pure function, trivial to cover
-- `services/sankey.build_sankey` — sign conventions, transfer exclusion,
-  leftover/savings behaviour
-- `db._asyncpg_url` — URL rewriting
-- sync upsert idempotency against a throwaway Postgres
-
 ## Production Plaid readiness
 
-- `PLAID_ENV` is `sandbox`; production needs a Plaid production access request
-  and a separate secret written to `hench/plaid`
 - `PLAID_REDIRECT_URI` is supported by `config.py` but never set by the chart.
   OAuth institutions (most large US banks) will not link without a registered
   redirect URI — this blocks real-bank linking, not just polish
-- Sandbox credentials produce fake data only; nothing has exercised the real
-  `/transactions/sync` pagination path at volume
 
 ## Smaller items
 
-- **Sankey income is a stub node.** `Income` has no inbound links — income
-  sources aren't broken out by category. If spending exceeds income the
-  `Savings / Unspent` link disappears and the chart shows more leaving `Income`
-  than entering it.
-- **Money is handled as `float`.** `Numeric(14,2)` is cast to float on the way
-  out and rounded at 2dp. Fine at homelab scale; worth revisiting before
-  trusting totals.
-- **`pfc_confidence` is stored and never surfaced.** Either show it (to flag
-  low-confidence categorisations worth overriding) or drop the column.
-- **Plaid Link JS is a CDN `<script>`** in `index.html`. If it fails to load,
-  `window.Plaid` is undefined and the connect button throws a raw TypeError.
-- **`App.svelte` uses `$effect` for initial load** where `onMount` is the
-  intent, and `loadMeta()` failures are unhandled — the header silently stays
-  empty. `Transactions.svelte` does surface errors.
-- **`routers/transactions.py` imports `_month_bounds`** from `services.sankey`
-  — a private name across module boundaries. Promote it.
+Done; see IDEA.md.
 
 ## Decisions worth remembering
 
@@ -123,3 +57,8 @@ roughly in order:
   `paths-ignore` keeps chart-only pushes from rebuilding images.
 - `fernet_key` encrypts Plaid access tokens in Postgres. Rotating it orphans
   every linked Item and forces a re-link through Plaid Link.
+- Backups: the homelab's nightly `db-backup` job dumps this database, so there is no
+  CNPG `ScheduledBackup`. The chart's `spec.backup` triggers nothing by itself.
+- Category rules are applied to every transaction whenever one changes, so the
+  past and the future are always filed the same way.
+- Removing a bank deletes nothing here unless Plaid ends the connection too.

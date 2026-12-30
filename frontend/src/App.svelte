@@ -1,7 +1,9 @@
 <script>
+  import { onMount } from "svelte";
   import { api } from "./lib/api.js";
   import Bills from "./lib/Bills.svelte";
   import Budgets from "./lib/Budgets.svelte";
+  import Bank from "./lib/Bank.svelte";
   import Link from "./lib/Link.svelte";
   import NetWorth from "./lib/NetWorth.svelte";
   import Roadmap from "./lib/Roadmap.svelte";
@@ -21,6 +23,7 @@
   let items = $state([]);
   let me = $state(null);
   let syncing = $state(false);
+  let error = $state(null);
   // Bumped to force Sankey and Transactions to re-fetch. They reload on a
   // month change alone, so after a sync or a fresh link — where month does not
   // change — they would otherwise keep showing whatever they fetched on mount,
@@ -28,7 +31,14 @@
   let reloadKey = $state(0);
 
   async function loadMeta() {
-    const [m, it] = await Promise.all([api.months(), api.items()]);
+    error = null;
+    let m, it;
+    try {
+      [m, it] = await Promise.all([api.months(), api.items()]);
+    } catch (e) {
+      error = `Couldn't load your banks and months. ${e.message}`;
+      return;
+    }
     months = m.length ? m : [month];
     if (!m.includes(month) && m.length) month = m[0];
     items = it;
@@ -47,6 +57,8 @@
     try {
       await api.syncNow();
       await reload();
+    } catch (e) {
+      error = `Sync failed. ${e.message}`;
     } finally {
       syncing = false;
     }
@@ -67,7 +79,7 @@
     return days === 1 ? "1 day" : `${days} days`;
   }
 
-  $effect(() => {
+  onMount(() => {
     loadMeta();
     api.me().then((m) => (me = m)).catch(() => {});
   });
@@ -78,14 +90,8 @@
     <img class="logo" src="/logo.png" alt="" width="32" height="32" /> hench
   </div>
   <div class="connections">
-    {#each items as it}
-      <span
-        class="item"
-        class:warn={it.status === "login_required"}
-        title={it.last_synced_at ? `Last synced ${new Date(it.last_synced_at).toLocaleString()}` : "Never synced"}
-      >
-        {it.status === "login_required" ? "⚠ " : ""}{it.institution_name || it.item_id.slice(0, 8)}
-      </span>
+    {#each items as it (it.item_id)}
+      <Bank item={it} onRemoved={refresh} />
     {/each}
     <Link onDone={refresh} />
     <button onclick={sync} disabled={syncing}>{syncing ? "Syncing…" : "Sync now"}</button>
@@ -94,6 +100,9 @@
 </header>
 
 <main>
+  {#if error}
+    <div class="disconnected" role="alert">{error} <button onclick={reload}>Try again</button></div>
+  {/if}
   {#each broken as it (it.item_id)}
     <div class="disconnected" role="alert">
       <div>
@@ -162,6 +171,7 @@
 
 <style>
   header {
+    position: relative;
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -196,17 +206,6 @@
     align-items: center;
     gap: 0.6rem;
     flex-wrap: wrap;
-  }
-  .item {
-    font-size: 0.85rem;
-    color: var(--muted);
-    display: inline-flex;
-    align-items: center;
-    gap: 0.4rem;
-  }
-  .item.warn {
-    color: var(--danger);
-    font-weight: 600;
   }
   .disconnected {
     display: flex;

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 
+import plaid
 from fastapi import APIRouter, Depends, HTTPException, Request
 from plaid.model.country_code import CountryCode
 from plaid.model.institutions_get_by_id_request import InstitutionsGetByIdRequest
@@ -15,19 +16,23 @@ from plaid.model.item_public_token_exchange_request import (
 from plaid.model.link_token_create_request import LinkTokenCreateRequest
 from plaid.model.link_token_create_request_user import LinkTokenCreateRequestUser
 from plaid.model.products import Products
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..config import get_settings
 from ..crypto import legacy
 from ..db import get_session
-from ..models import Item
+from ..models import Account, Item, Transaction
 from ..plaid_client import get_plaid_client
 from ..schemas import (
     CreateLinkTokenRequest,
     CreateLinkTokenResponse,
     ExchangePublicTokenRequest,
     ExchangePublicTokenResponse,
+    ItemContents,
 )
+from ..services.bills import account_label
+from ..services.enrich import _plaid_error_code
 from ..services.relink import merge_items, same_bank_items
 from ..services.sync import sync_item
 
@@ -169,3 +174,52 @@ async def exchange_public_token(
     return ExchangePublicTokenResponse(
         item_id=item_id, institution_name=institution_name
     )
+
+
+async def _item(session: AsyncSession, item_id: str) -> Item:
+    item = await session.get(Item, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Bank not found")
+    return item
+
+
+@router.get("/{item_id}", response_model=ItemContents)
+async def item_contents(
+    item_id: str, session: AsyncSession = Depends(get_session)
+) -> ItemContents:
+    """What removing a bank would delete, to ask about first."""
+    item = await _item(session, item_id)
+    accounts = (await session.scalars(select(Account).where(Account.item_id == item_id))).all()
+    count, since = (
+        await session.execute(
+            select(func.count(), func.min(Transaction.date)).where(Transaction.item_id == item_id)
+        )
+    ).one()
+    return ItemContents(
+        institution_name=item.institution_name,
+        accounts=[account_label(a) for a in accounts],
+        transactions=count,
+        since=since,
+    )
+
+
+# Plaid no longer knows the connection, so there is nothing left to end there.
+_GONE = {"ITEM_NOT_FOUND", "INVALID_ACCESS_TOKEN"}
+
+
+@router.delete("/{item_id}", status_code=204)
+async def unlink(item_id: str, session: AsyncSession = Depends(get_session)) -> None:
+    """End the connection at Plaid, and delete the bank's accounts and their
+    transactions here. If Plaid refuses, nothing is deleted: a connection
+    forgotten here but live there could not be ended later."""
+    item = await _item(session, item_id)
+    token = legacy(item.access_token)
+    session.expunge_all()
+    await session.execute(delete(Item).where(Item.item_id == item_id))
+    try:
+        get_plaid_client().item_remove(ItemRemoveRequest(access_token=token))
+    except plaid.ApiException as exc:
+        if _plaid_error_code(exc) not in _GONE:
+            raise  # rolls the delete back
+        log.info("item=%s was already gone at Plaid", item_id)
+    log.info("removed item=%s", item_id)

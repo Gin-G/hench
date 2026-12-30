@@ -1,5 +1,6 @@
 <script>
   import { api, prettyCategory, fmtMoney } from "./api.js";
+  import Rules from "./Rules.svelte";
 
   let { month, reloadKey = 0 } = $props();
 
@@ -9,17 +10,21 @@
   let search = $state("");
   let editing = $state(null); // transaction_id currently being edited
   let error = $state(null);
+  let category = $state("");
+  // The correction just made, to offer as a rule for the same merchant.
+  let offer = $state(null);
 
   async function load() {
     error = null;
     try {
       const [list, cats] = await Promise.all([
-        api.transactions({ month, search, limit: 200 }),
-        categories.length ? Promise.resolve(categories) : api.categories(),
+        api.transactions({ month, search, category, limit: 200 }),
+        api.categories(),
       ]);
       rows = list.transactions;
       total = list.total;
-      if (!categories.length) categories = cats;
+      // Keep the one being filtered on, even when nothing is left in it.
+      categories = category && !cats.includes(category) ? [...cats, category].sort() : cats;
     } catch (e) {
       error = String(e);
     }
@@ -27,11 +32,13 @@
 
   async function applyOverride(txn, value) {
     editing = null;
+    offer = null;
     try {
       if (value === "__clear__") {
         await api.clearCategory(txn.transaction_id);
       } else {
         await api.setCategory(txn.transaction_id, value);
+        offer = { pattern: txn.merchant_name || txn.name || "", category_primary: value };
       }
       await load();
     } catch (e) {
@@ -47,6 +54,7 @@
 
   $effect(() => {
     month; // re-run when month changes
+    category; // ...or the category picked
     reloadKey; // ...and when the parent forces a reload after a sync or link
     load();
   });
@@ -60,10 +68,16 @@
       bind:value={search}
       oninput={onSearch}
     />
+    <select bind:value={category} aria-label="Category">
+      <option value="">All categories</option>
+      {#each categories as c}<option value={c}>{prettyCategory(c)}</option>{/each}
+    </select>
     <span class="count">{total} transactions</span>
   </div>
 
   {#if error}<p style="color: var(--danger)">{error}</p>{/if}
+
+  <Rules {categories} {offer} onChange={load} onOfferDone={() => (offer = null)} />
 
   <table>
     <thead>
@@ -101,7 +115,8 @@
             {:else}
               <button class="chip" onclick={() => (editing = t.transaction_id)}>
                 {prettyCategory(t.category_primary)}
-                {#if t.is_overridden}<span class="dot" title="overridden">•</span>{/if}
+                {#if t.is_overridden}<span class="dot" title="Set by you">•</span>{/if}
+                {#if t.is_unsure}<span class="dot" title="Plaid wasn't sure about this one">?</span>{/if}
               </button>
             {/if}
           </td>
@@ -122,6 +137,7 @@
     display: flex;
     align-items: center;
     gap: 1rem;
+    flex-wrap: wrap;
     margin-bottom: 0.75rem;
   }
   .bar input {

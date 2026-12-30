@@ -7,6 +7,7 @@ Usage:
     python -m app.cli longmont        # refresh the owner's Longmont bill now
     python -m app.cli xcel            # re-read the owner's Xcel bill email now
     python -m app.cli encrypt         # encrypt rows still in plaintext
+    python -m app.cli recategorize    # apply every user's category rules to all their transactions
     python -m app.cli keys rewrap     # move locally wrapped keys into OpenBao
     python -m app.cli users           # list users
     python -m app.cli users set-email ID EMAIL
@@ -27,6 +28,7 @@ from .crypto import legacy
 from .db import SessionLocal
 from .models import Encrypted, EncryptedJSON, Item, OAuthToken, Owned, User
 from .services.longmont import sync_longmont
+from .services.rules import recategorize
 from .services.sync import sync_all, sync_item
 from .services.xcel import sync_xcel
 
@@ -116,6 +118,18 @@ async def _run_encrypt() -> None:
                         log.info("user=%s %s: encrypted %d rows", user.id, model.__tablename__, len(rows))
 
 
+async def _run_recategorize() -> None:
+    async with SessionLocal() as session:
+        with tenancy.as_system():
+            everyone = (await session.scalars(select(User).order_by(User.id))).all()
+        for user in everyone:
+            await users.unlock(session, user)
+            with tenancy.as_user(user.id):
+                changed = await recategorize(session)
+                await session.commit()
+            log.info("user=%s: %d transactions recategorized", user.id, changed)
+
+
 async def _run_rewrap() -> None:
     """Re-wrap data keys held under FERNET_KEY with each user's OpenBao key."""
     target = keys.provider()
@@ -202,6 +216,7 @@ def main() -> None:
     sub.add_parser("longmont", help="refresh the Longmont utility bill")
     sub.add_parser("xcel", help="re-read the Xcel bill email")
     sub.add_parser("encrypt", help="encrypt rows still stored in plaintext")
+    sub.add_parser("recategorize", help="apply the category rules to every transaction")
     keys_cmd = sub.add_parser("keys", help="manage users' data keys")
     keys_cmd.add_argument("action", choices=["rewrap"])
     users_cmd = sub.add_parser("users", help="list users, or fix one's email")
@@ -230,6 +245,8 @@ def main() -> None:
         asyncio.run(_as_owner(lambda s: sync_xcel(s, force=True)))
     elif args.command == "encrypt":
         asyncio.run(_run_encrypt())
+    elif args.command == "recategorize":
+        asyncio.run(_run_recategorize())
     elif args.command == "keys":
         asyncio.run(_run_rewrap())
     elif args.command == "merge":

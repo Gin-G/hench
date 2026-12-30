@@ -9,7 +9,9 @@ async function req(path, opts = {}) {
   });
   if (!res.ok) {
     const text = await res.text().catch(() => "");
-    throw new Error(`${res.status} ${res.statusText}: ${text}`);
+    let detail;
+    try { detail = JSON.parse(text).detail; } catch {}
+    throw new Error(typeof detail === "string" ? detail : `${res.status} ${res.statusText}: ${text}`);
   }
   if (res.status === 204) return null;
   return res.json();
@@ -27,6 +29,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ public_token: publicToken }),
     }),
+  // What removing a bank would delete, and removing it.
+  bankContents: (itemId) => req(`/link/${encodeURIComponent(itemId)}`),
+  removeBank: (itemId) => req(`/link/${encodeURIComponent(itemId)}`, { method: "DELETE" }),
   // Who is signed in; everything else returned is theirs alone.
   me: () => req("/me"),
   items: () => req("/items"),
@@ -59,6 +64,12 @@ export const api = {
     req(`/transactions/${encodeURIComponent(txnId)}/category`, {
       method: "DELETE",
     }),
+
+  // Category rules. Changing one refiles past transactions too.
+  rules: () => req("/rules"),
+  ruleMatches: (rule) => req("/rules/matches", { method: "POST", body: JSON.stringify(rule) }),
+  createRule: (rule) => req("/rules", { method: "POST", body: JSON.stringify(rule) }),
+  deleteRule: (id) => req(`/rules/${id}`, { method: "DELETE" }),
 
   // Bills and debt
   bills: () => req("/bills"),

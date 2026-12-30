@@ -37,7 +37,7 @@ from ..schemas import (
 from .bills import _paid_cards, account_label, clean_name, planned_payment, stream_amount
 from .groups import DEBT, FOOD, UTILITIES, group_of
 from .ledger import balance_of
-from .sankey import _effective, own_flows
+from .sankey import effective, own_flows
 
 ZERO = Decimal("0")
 CENT = Decimal("0.01")
@@ -281,7 +281,7 @@ async def build_networth(session: AsyncSession, today: date) -> NetWorthResponse
                 kind = (
                     "optional"
                     if t.transaction_id in via
-                    else chosen.get(t.transaction_id) or _guess_commitment(*_effective(t))
+                    else chosen.get(t.transaction_id) or _guess_commitment(*effective(t))
                 )
                 sums["optional" if kind == "optional" else kind] += amount
         spending = sums["essential"] + sums["debt"] + sums["optional"]

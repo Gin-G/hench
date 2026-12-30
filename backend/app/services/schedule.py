@@ -76,3 +76,11 @@ def next_on_or_after(
             break
         current = following
     return current
+
+
+def month_bounds(month: str) -> tuple[date, date]:
+    """'YYYY-MM' -> (first day, first day of next month)."""
+    year, mon = (int(p) for p in month.split("-"))
+    start = date(year, mon, 1)
+    end = date(year + 1, 1, 1) if mon == 12 else date(year, mon + 1, 1)
+    return start, end
