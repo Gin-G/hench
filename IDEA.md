@@ -1,6 +1,6 @@
 ---
 status: deployed
-progress: 96
+progress: 98
 ---
 
 # Hench
@@ -61,7 +61,7 @@ liabilities populate immediately on link.
 - [x] Replace ingress BasicAuth with Cloudflare Access or an OIDC proxy, since basic auth has no session, no MFA and one shared credential — Cloudflare Access with Google login, allow-listed to one email; BasicAuth templates kept but disabled
 - [x] Consider authenticating the API itself rather than only at the ingress, since NetworkPolicy is now the only thing preventing an in-cluster bypass — backend verifies the Cf-Access-Jwt-Assertion signature, audience and email on every route but /health, and refuses to start in production without it
 - [ ] Encrypt the CNPG volume at rest: rook-ceph-block has no encrypted:true, so transactions, balances, masks and liabilities sit in plaintext on the OSDs (Plaid access tokens are Fernet-encrypted and unaffected)
-- [ ] Restore Plaid webhook delivery, which Cloudflare Access and the API token check now block — needs an Access bypass and API exemption for /api/webhook plus Plaid-Verification JWT checking, so sync is nightly-only until then
+- [x] Restore Plaid webhook delivery, which Cloudflare Access and the API token check now block — needs an Access bypass and API exemption for /api/webhook plus Plaid-Verification JWT checking, so sync is nightly-only until then
 - [x] Fix the UI not re-rendering after a sync or a bank link: App.svelte reloads only months and items, while Sankey and Transactions re-fetch solely on a month prop change
 - [x] Verify the Plaid-Verification JWT on the webhook, which is currently unchecked
 - [x] Flag a bank connection as broken when a sync hits ITEM_LOGIN_REQUIRED (not only from the blocked webhook), and show a red Fix button that repairs it in update mode
