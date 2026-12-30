@@ -1,6 +1,6 @@
 ---
 status: deployed
-progress: 91
+progress: 95
 ---
 
 # Hench
@@ -111,7 +111,7 @@ liabilities populate immediately on link.
 - [x] Update the README ESO section for the openbao-k8s-backend ClusterSecretStore
 - [x] Stop one lender's payment marking another's as paid when the amounts are within 2%, which dropped a loan payment from the plan and overstated what was safe to send
 - [x] Project cards paid at the minimum past the current cycle, instead of leaving those months out
-- [ ] Put every debt in one list with balance and rate (mortgage and unlinked loans included), since Total debt and Net worth leave them out
+- [x] Put every debt in one list with balance and rate (mortgage and unlinked loans included), since Total debt and Net worth leave them out
 - [x] Add typical everyday card and checking spending to the forecast
 - [x] Add a Roadmap tab projecting each card, loan and savings balance by month, as lines or stacked, with what-if payments and spending for each debt
-- [ ] Let corrections and rules pick the detailed category (Groceries), not just the broad one (Food And Drink), which the chart files under Coffee & Treats
+- [x] Let corrections and rules pick the detailed category (Groceries), not just the broad one (Food And Drink), which the chart files under Coffee & Treats

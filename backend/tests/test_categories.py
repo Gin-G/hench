@@ -6,6 +6,7 @@ from sqlalchemy import text
 
 from app.db import _asyncpg_url
 from app.services.budgets import _spending
+from app.services.groups import choices, place_of
 from app.services.rules import CompiledRule, categorize
 from app.services.sankey import effective
 
@@ -53,6 +54,19 @@ class Effective(unittest.TestCase):
         self.assertEqual(self.of((SHOP[0], None)), SHOP)
 
 
+class Choices(unittest.TestCase):
+    def test_what_is_picked_is_what_is_shown(self):
+        mine = ("Kids", "Kids")
+        for group, items in choices({mine, FOOD}):
+            for item, primary, detailed in items:
+                self.assertEqual(place_of(primary, detailed or primary), (group, item))
+        self.assertIn(("Kids", "Kids", None), dict(choices({mine}))["Misc."])
+
+    def test_money_in(self):
+        self.assertEqual(place_of("INCOME", "INCOME_OTHER_INCOME", "ACME PAYROLL")[1], "Paychecks")
+        self.assertEqual(place_of("TRANSFER_IN", "TRANSFER_IN_DEPOSIT")[1], "Transfers In")
+
+
 class Url(unittest.TestCase):
     def test_every_form_gets_the_async_driver(self):
         for url in ("postgres://u:p@h/d", "postgresql://u:p@h/d", "postgresql+asyncpg://u:p@h/d"):
@@ -71,13 +85,26 @@ class Rules(DatabaseCase):
     async def test_filter_uses_the_category_shown(self):
         await self.call("POST", "/rules", {"pattern": "corner", "category_primary": "MEDICAL"}, 201)
 
-        async def ids(category):
-            r = await self.call("GET", f"/transactions?category={category}")
+        async def ids(query):
+            r = await self.call("GET", f"/transactions?{query}")
             self.assertEqual(r["total"], len(r["transactions"]))
             return {t["transaction_id"] for t in r["transactions"]}
-        self.assertEqual(await ids("GENERAL_MERCHANDISE"), {"a"})
-        self.assertEqual(await ids("TRANSPORTATION"), {"b"})
-        self.assertEqual(await ids("MEDICAL"), {"c"})
+        self.assertEqual(await ids("group=Shopping"), {"a"})
+        self.assertEqual(await ids("group=Transportation"), {"b"})
+        self.assertEqual(await ids("category=Medical"), {"c"})
+        self.assertEqual(await ids("category=Medical&search=costco"), set())
+
+    async def test_groceries_can_be_picked(self):
+        groups = {g["group"]: g["items"] for g in await self.call("GET", "/categories")}
+        labels = [i["label"] for items in groups.values() for i in items]
+        self.assertEqual(len(labels), len(set(labels)))
+        pick = next(i for i in groups["Food"] if i.pop("label") == "Groceries")
+        await self.call("PUT", "/transactions/a/category", pick)
+        await self.call("POST", "/rules", {"pattern": "corner"} | pick, 201)
+        rows = (await self.call("GET", "/transactions?category=Groceries"))["transactions"]
+        self.assertEqual({(t["transaction_id"], t["category_label"]) for t in rows}, {("a", "Groceries"), ("c", "Groceries")})
+        chart = await self.call("GET", "/sankey?month=2026-12")
+        self.assertIn(("Food", "Groceries", 59.0), [(k["source"], k["target"], k["value"]) for k in chart["links"]])
 
     async def test_a_rule_reaches_the_past_and_leaves_corrections(self):
         body = {"pattern": " costco ", "category_primary": FOOD[0], "category_detailed": FOOD[1]}

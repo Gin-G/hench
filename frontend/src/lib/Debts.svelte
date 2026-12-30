@@ -1,8 +1,10 @@
 <script>
   // Debts ranked by the rate an extra dollar saves today, with the target
   // marked. Rates, autopay and promos on linked cards and loans are edited inline;
-  // a hand-entered debt is edited through its bill.
+  // one entered by hand through its bill or its own form. Loans only seen being
+  // paid are listed under them, asking for a balance.
   import { api, fmtMoney, fmtDate } from "./api.js";
+  import DebtForm from "./DebtForm.svelte";
 
   let { debts, onAct, onEditBill } = $props();
 
@@ -12,6 +14,19 @@
   let renaming = $state(null);
   let renameDraft = $state("");
 
+  // The debt being added or edited in DebtForm.
+  let form = $state(null);
+  const seen = $derived(debts?.unknown ?? []);
+  const fromPayment = (u) => ({ name: u.name, category: u.category, stream_id: u.stream_id });
+  // What can pay the one in the form: anything not taken, or its own payment.
+  const payers = $derived(
+    form?.own ? [form.own, ...seen] : seen
+  );
+  async function saved() {
+    form = null;
+    await onAct(async () => {});
+  }
+
   const pct = (v) => (v == null ? "—" : `${Number(v).toFixed(2)}%`);
   const orNull = (v) => (v === "" || v == null ? null : String(v));
   const isTarget = (d) =>
@@ -19,6 +34,11 @@
 
   function startEdit(d) {
     if (d.source === "manual") return onEditBill(Number(d.ref_id));
+    if (d.source === "holding") {
+      const own = d.stream_id && { stream_id: d.stream_id, name: "Its payment now", payment: d.minimum_payment };
+      form = { ...d.holding, own };
+      return;
+    }
     editing = d.ref_id;
     draft = {
       apr_override: d.apr_overridden ? String(Number(d.base_apr)) : "",
@@ -86,9 +106,13 @@
   <div class="head">
     <h2>Debt, highest rate first</h2>
     {#if debts}
-      <span class="muted">{fmtMoney(debts.total_balance)} owed · {fmtMoney(debts.total_minimum)} in minimums</span>
+      <span class="muted">{fmtMoney(debts.total_balance)} owed · {fmtMoney(debts.total_minimum)} a month at least</span>
     {/if}
+    <button class="small" onclick={() => (form = {})}>+ Add a debt</button>
   </div>
+  {#if form}
+    {#key form}<DebtForm start={form} streams={payers} onSaved={saved} onCancel={() => (form = null)} />{/key}
+  {/if}
   {#if debts?.target}
     <p class="target">
       <span class="tag tgt">target</span>
@@ -96,7 +120,7 @@
     </p>
   {/if}
   {#if debts && !debts.debts.length}
-    <p class="empty">No credit cards, loans or bills with a balance yet.</p>
+    <p class="empty">No debts with a balance yet.</p>
   {/if}
   <div class="scroll">
     <table>
@@ -107,7 +131,7 @@
           <th class="num">Rate now</th>
           <th>Promo</th>
           <th class="num">Balance</th>
-          <th class="num">Minimum</th>
+          <th class="num">Payment</th>
           <th>Due</th>
           <th></th>
         </tr>
@@ -140,7 +164,7 @@
                   {#if d.is_overdue}<span class="tag danger">overdue</span>{/if}
                 </span>
               {/if}
-              <span class="sub">{d.institution ?? "manual"} · {d.kind}</span>
+              <span class="sub">{d.institution ?? (d.holding ? `balance as of ${fmtDate(d.holding.as_of, { month: "short", day: "numeric", year: "numeric" })}` : "from your bills")} · {d.kind}</span>
               {#if util != null}
                 <div class="bar" title="{util.toFixed(0)}% of {fmtMoney(d.credit_limit)} limit">
                   <div class="fill" class:high={util > 30} style="width: {util}%"></div>
@@ -181,7 +205,7 @@
             </td>
             <td class="due">{d.next_due_date ? fmtDate(d.next_due_date) : ""}</td>
             <td class="act">
-              <button class="small" onclick={() => startEdit(d)}>{d.source === "manual" ? "Edit bill" : "Rates & autopay"}</button>
+              <button class="small" onclick={() => startEdit(d)}>{d.source === "manual" ? "Edit bill" : d.source === "holding" ? "Edit" : "Rates & autopay"}</button>
             </td>
           </tr>
           {#if editing === d.ref_id && d.source === "plaid"}
@@ -228,6 +252,21 @@
               </td>
             </tr>
           {/if}
+        {/each}
+        {#each seen as u (u.stream_id)}
+          <tr>
+            <td class="rank">?</td>
+            <td class="debt">
+              <span class="name">{u.name}</span>
+              <span class="sub">paid from your bank, balance not known</span>
+            </td>
+            <td class="num">—</td>
+            <td></td>
+            <td class="num">not counted</td>
+            <td class="num">{u.payment != null ? fmtMoney(u.payment) : "—"}</td>
+            <td class="due">{u.next_due_date ? fmtDate(u.next_due_date) : ""}</td>
+            <td class="act"><button class="small primary" onclick={() => (form = fromPayment(u))}>Add balance</button></td>
+          </tr>
         {/each}
       </tbody>
     </table>

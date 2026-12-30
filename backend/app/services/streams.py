@@ -19,7 +19,7 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import PlannedPayment, RecurringStream, Transaction
+from ..models import Holding, PlannedPayment, RecurringStream, Transaction
 from .schedule import PLAID_FREQUENCIES, advance
 
 log = logging.getLogger("hench.streams")
@@ -73,6 +73,10 @@ async def hand_over(
     if has_settings(old):
         for c in SETTINGS:
             setattr(new, c, getattr(old, c))
+    for debt in (
+        await session.scalars(select(Holding).where(Holding.stream_id == old.stream_id))
+    ).all():
+        debt.stream_id = new.stream_id
     taken = set(
         (
             await session.scalars(

@@ -1,19 +1,26 @@
 <script>
   // Rules that file everything from a merchant under one category, and the
   // offer to make one from a correction just made by hand.
-  import { api, prettyCategory } from "./api.js";
+  import { api } from "./api.js";
+  import CategoryOptions from "./CategoryOptions.svelte";
 
   let { categories = [], offer = null, onChange = () => {}, onOfferDone = () => {} } = $props();
 
   let open = $state(false);
   let rules = $state(null);
-  let draft = $state(null); // { pattern, category_primary }
+  let draft = $state(null); // { pattern, label }
   let found = $state(null); // what the draft would file
   let busy = $state(false);
   let error = $state(null);
   let done = $state(null);
 
-  const ready = $derived((draft?.pattern.trim().length ?? 0) > 1 && !!draft?.category_primary);
+  const picked = $derived(categories.flatMap((g) => g.items).find((i) => i.label === draft?.label));
+  const ready = $derived((draft?.pattern.trim().length ?? 0) > 1 && !!picked);
+  const body = () => ({
+    pattern: draft.pattern,
+    category_primary: picked.category_primary,
+    category_detailed: picked.category_detailed,
+  });
 
   async function run(work) {
     busy = true;
@@ -42,10 +49,10 @@
     const mine = ++asked;
     found = null;
     if (!ready) return;
-    const body = { pattern: draft.pattern, category_primary: draft.category_primary };
+    const rule = body();
     const timer = setTimeout(async () => {
       try {
-        const got = await api.ruleMatches(body);
+        const got = await api.ruleMatches(rule);
         if (mine === asked) found = got;
       } catch (e) {
         if (mine === asked) error = e.message;
@@ -63,7 +70,7 @@
 
   const save = () =>
     run(async () => {
-      const r = await api.createRule({ ...draft });
+      const r = await api.createRule(body());
       rules = r.rules;
       close();
       done = `Rule saved. ${changedText(r.changed)}`;
@@ -90,8 +97,8 @@
       <span>{offer ? "Do this every time?" : "New rule:"} File anything with</span>
       <input aria-label="Text to look for" bind:value={draft.pattern} maxlength="200" placeholder="merchant name" />
       <span>under</span>
-      <select aria-label="Category for the rule" bind:value={draft.category_primary}>
-        {#each categories as c}<option value={c}>{prettyCategory(c)}</option>{/each}
+      <select aria-label="Category for the rule" bind:value={draft.label}>
+        <CategoryOptions groups={categories} />
       </select>
       <button class="primary" disabled={busy || !ready}>{busy ? "Saving…" : "Save rule"}</button>
       <button type="button" onclick={close} disabled={busy}>No thanks</button>
@@ -113,7 +120,7 @@
     <ul>
       {#each rules as r (r.id)}
         <li>
-          <span><strong>{r.pattern}</strong>{r.match_type === "regex" ? " (pattern)" : ""} → {prettyCategory(r.category_detailed || r.category_primary)}{r.enabled ? "" : " (off)"}</span>
+          <span><strong>{r.pattern}</strong>{r.match_type === "regex" ? " (pattern)" : ""} → {r.category_label}{r.enabled ? "" : " (off)"}</span>
           <small>{r.count.toLocaleString()} filed</small>
           <button onclick={() => remove(r)} disabled={busy} aria-label="Remove the rule for {r.pattern}">Remove</button>
         </li>
@@ -121,7 +128,7 @@
         <li>No rules yet.</li>
       {/each}
     </ul>
-    {#if !draft}<button onclick={() => (draft = { pattern: "", category_primary: categories[0] ?? "" })}>Add a rule</button>{/if}
+    {#if !draft}<button onclick={() => (draft = { pattern: "", label: "Groceries" })}>Add a rule</button>{/if}
   {/if}
   {#if error}<p class="error" role="alert">{error}</p>{/if}
 </div>

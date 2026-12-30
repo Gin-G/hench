@@ -594,6 +594,11 @@ class Holding(Owned, Base):
     secured_by_id: Mapped[int | None] = mapped_column(
         ForeignKey("holdings.id", ondelete="SET NULL"), nullable=True
     )
+    # A debt: its yearly rate, and the detected payment that pays it.
+    apr: Mapped[Decimal | None] = mapped_column(Rate, nullable=True)
+    stream_id: Mapped[str | None] = mapped_column(
+        ForeignKey("recurring_streams.stream_id", ondelete="SET NULL"), nullable=True
+    )
     notes: Mapped[str | None] = mapped_column(Encrypted, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False

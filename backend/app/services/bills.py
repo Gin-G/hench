@@ -20,8 +20,15 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from ..models import Account, Bill, Item, PlannedPayment, RecurringStream, Transaction
-from ..schemas import DebtOut, DebtsResponse, UpcomingPayment, UpcomingResponse
+from ..models import Account, Bill, Holding, Item, PlannedPayment, RecurringStream, Transaction
+from ..schemas import (
+    DebtOut,
+    DebtsResponse,
+    HoldingOut,
+    UnknownDebt,
+    UpcomingPayment,
+    UpcomingResponse,
+)
 from .schedule import PLAID_FREQUENCIES, next_on_or_after, occurrences
 
 # Plaid account types that carry debt.
@@ -814,17 +821,98 @@ def _target(debts: list[DebtOut]) -> tuple[DebtOut | None, str | None]:
     return d, reason
 
 
+# A holding's category for a detected loan payment's, and the debt list's kind
+# for a holding's category.
+_HOLDING_FOR = {
+    "MORTGAGE": "mortgage",
+    "CAR": "auto_loan",
+    "STUDENT_LOAN": "student_loan",
+    "PERSONAL_LOAN": "personal_loan",
+}
+_KIND_FOR = {"mortgage": "mortgage", "student_loan": "student"}
+
+
+def _guess_holding(stream: RecurringStream) -> str:
+    detailed = stream.category_detailed or ""
+    if "mortgage" in f"{stream.description} {stream.merchant_name}".lower():
+        return "mortgage"
+    return next(
+        (h for k, h in _HOLDING_FOR.items() if detailed == f"LOAN_PAYMENTS_{k}_PAYMENT"), "other"
+    )
+
+
+async def _debt_streams(session: AsyncSession) -> list[RecurringStream]:
+    """Detected payments leaving the user's own bank accounts, hidden ones left out."""
+    return list(
+        (
+            await session.scalars(
+                select(RecurringStream)
+                .join(Account, Account.account_id == RecurringStream.account_id)
+                .where(
+                    RecurringStream.direction == "outflow",
+                    RecurringStream.is_active.is_(True),
+                    RecurringStream.hidden.is_(False),
+                    Account.type == "depository",
+                    Account.in_plan.is_(True),
+                )
+                .order_by(RecurringStream.stream_id)
+            )
+        ).all()
+    )
+
+
+async def _pay_streams(
+    session: AsyncSession, streams: list[RecurringStream], accounts: list[Account], today: date
+) -> dict[str, RecurringStream]:
+    """The detected payment of each linked loan the bank reports none for: one
+    leaving the bank with the lender's name on it."""
+    credits = await _card_credits(session, {a.account_id: a for a in accounts}, today)
+    left = sorted(streams, key=lambda s: not _is_loan_payment(s))
+    found: dict[str, RecurringStream] = {}
+    for a in sorted(accounts, key=lambda a: -(a.current_balance or ZERO)):
+        if a.type != "loan" or _usual_payment(a, last_paid(a, credits))[0] is not None:
+            continue
+        names = _words(a.name) | _words(a.nickname) | _words(a.item.institution_name)
+        match = next(
+            (
+                s
+                for s in left
+                if s.predicted_next_date
+                and names & (_words(s.description) | _words(s.merchant_name))
+            ),
+            None,
+        )
+        if match is not None:
+            left.remove(match)
+            found[a.account_id] = match
+    return found
+
+
 async def build_debts(session: AsyncSession, today: date) -> DebtsResponse:
+    """Everything owed, wherever it is known from: linked cards and loans, bills
+    with a balance, and what was entered by hand under what is owed. A loan
+    only seen being paid is listed apart, since its balance is not known."""
     debts: list[DebtOut] = []
+    streams = await _debt_streams(session)
+    holdings = (
+        await session.scalars(select(Holding).where(Holding.kind == "debt").order_by(Holding.id))
+    ).all()
+    claimed = {h.stream_id for h in holdings if h.stream_id}
 
     rows = (
         await session.execute(
             select(Account, Item.institution_name)
             .join(Item, Account.item_id == Item.item_id)
-            .options(selectinload(Account.liability))
+            .options(selectinload(Account.liability), selectinload(Account.item))
             .where(Account.type.in_(_DEBT_TYPES), Account.in_plan.is_(True))
         )
     ).all()
+    pays = await _pay_streams(
+        session,
+        [s for s in streams if s.stream_id not in claimed],
+        [a for a, _ in rows if a.current_balance is not None],
+        today,
+    )
     for account, institution in rows:
         # For credit and loan accounts Plaid's current balance is what is owed.
         if account.current_balance is None:
@@ -853,6 +941,7 @@ async def build_debts(session: AsyncSession, today: date) -> DebtsResponse:
             is_overdue=bool(liability and liability.is_overdue),
             autopay_amount=account.autopay_amount,
             autopay_full=account.autopay_full,
+            stream_id=pays[account.account_id].stream_id if account.account_id in pays else None,
         )
         debts.append(
             _rates(
@@ -896,12 +985,54 @@ async def build_debts(session: AsyncSession, today: date) -> DebtsResponse:
             )
         )
 
+    by_stream = {s.stream_id: s for s in streams}
+    for h in holdings:
+        stream = by_stream.get(h.stream_id or "")
+        payment = stream_amount(stream)[0] if stream else None
+        debt = DebtOut(
+            source="holding",
+            ref_id=f"holding:{h.id}",
+            name=h.name,
+            kind=_KIND_FOR.get(h.category, "loan"),
+            balance=h.value,
+            minimum_payment=payment,
+            next_due_date=stream.predicted_next_date if stream else None,
+            stream_id=stream.stream_id if stream else None,
+            holding=HoldingOut.model_validate(h),
+        )
+        debts.append(_rates(debt, h.apr, None, None, None, False, today, payment))
+
+    # A payment to a linked card is that card's; one filed as a card payment
+    # that matches none may still be, so those are not asked about.
+    linked = {a.account_id: a for a, _ in rows}
+    loans = [
+        s
+        for s in streams
+        if s.stream_id not in claimed
+        and s.stream_id not in {p.stream_id for p in pays.values()}
+        and (_is_loan_payment(s) or s.commitment == "debt")
+        and not (s.category_detailed or "").endswith("CREDIT_CARD_PAYMENT")
+    ]
+    to_linked = await _paid_cards(session, loans, linked)
+    unknown = [
+        UnknownDebt(
+            stream_id=s.stream_id,
+            name=clean_name(s.merchant_name or s.description or "Loan"),
+            payment=stream_amount(s)[0],
+            next_due_date=s.predicted_next_date,
+            category=_guess_holding(s),
+        )
+        for s in loans
+        if s.stream_id not in to_linked
+    ]
+
     # Highest current rate first; unknown rates last, biggest balance first
     # within a rate.
     debts.sort(key=lambda d: (d.apr is None, -(d.apr or 0), -d.balance))
     target, reason = _target(debts)
     return DebtsResponse(
         debts=debts,
+        unknown=unknown,
         total_balance=sum((d.balance for d in debts), ZERO),
         total_minimum=sum(
             (d.minimum_payment for d in debts if d.minimum_payment is not None), ZERO

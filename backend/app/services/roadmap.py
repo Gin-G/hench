@@ -35,7 +35,6 @@ from sqlalchemy.orm import selectinload
 from ..models import Account, Bill, RecurringStream, Transaction
 from ..schemas import (
     LedgerEntry,
-    MissingDebt,
     RoadmapDebt,
     RoadmapMonth,
     RoadmapResponse,
@@ -52,7 +51,6 @@ from .bills import (
     _words,
     build_debts,
     build_upcoming,
-    clean_name,
     is_card_payment,
     last_paid,
     plan_drift,
@@ -246,12 +244,6 @@ async def _typical_months(
     )
 
 
-def _is_mortgage(stream: RecurringStream) -> bool:
-    return "MORTGAGE" in (stream.category_detailed or "") or "mortgage" in (
-        f"{stream.description} {stream.merchant_name}".lower()
-    )
-
-
 def _due_in(ends: list[date], first: date, frequency: str) -> list[list[date]]:
     """The dates ``first`` repeats on, grouped by month."""
     out: list[list[date]] = [[] for _ in ends]
@@ -375,8 +367,9 @@ async def build_roadmap(
 ) -> RoadmapResponse:
     ends = month_ends(today, months)
     index = {(e.year, e.month): i for i, e in enumerate(ends)}
+    owing = await build_debts(session, today)
     listed = [
-        d for d in (await build_debts(session, today)).debts
+        d for d in owing.debts
         if d.kind != "mortgage" and d.balance > 0
     ]
     accounts = {
@@ -427,7 +420,7 @@ async def build_roadmap(
         ):
             charges.setdefault(e.from_key, [ZERO] * len(ends))[i] += e.amount
 
-    used: set[str] = set()
+    by_stream = {s.stream_id: s for s in streams}
     debts: list[Debt] = []
     usual_of: dict[str, Decimal | None] = {}
     for d in listed:
@@ -439,28 +432,13 @@ async def build_roadmap(
             usual = bill.amount if bill else None
         plans, drift, payer = card_plans.get(d.ref_id, []), plan_drift("MONTHLY"), d.ref_id
         first, frequency = d.next_due_date, bill.frequency if bill else "monthly"
-        if usual is None and account is not None and account.type == "loan":
-            # The bank reports no payment for it, but one is seen leaving
-            # checking with the lender's name on it.
-            names = _words(account.name) | _words(account.nickname)
-            if account.item:
-                names |= _words(account.item.institution_name)
-            match = next(
-                (
-                    s
-                    for s in sorted(streams, key=lambda s: not _is_loan_payment(s))
-                    if s.stream_id not in used
-                    and s.predicted_next_date
-                    and names & (_words(s.description) | _words(s.merchant_name))
-                ),
-                None,
-            )
-            if match is not None:
-                used.add(match.stream_id)
-                usual = stream_amount(match)[0]
-                payer, first = match.stream_id, match.predicted_next_date
-                plans, drift = stream_plans.get(payer, []), plan_drift(match.frequency)
-                frequency = PLAID_FREQUENCIES.get(match.frequency or "", "monthly")
+        # The bank reports no payment for it, but one is seen leaving checking.
+        match = by_stream.get(d.stream_id or "")
+        if usual is None and match is not None and match.predicted_next_date:
+            usual = stream_amount(match)[0]
+            payer, first = match.stream_id, match.predicted_next_date
+            plans, drift = stream_plans.get(payer, []), plan_drift(match.frequency)
+            frequency = PLAID_FREQUENCIES.get(match.frequency or "", "monthly")
         usual_of[d.ref_id] = usual
         due = _due_in(ends, first or today, frequency)
 
@@ -569,17 +547,7 @@ async def build_roadmap(
             RoadmapSavings(ref_id=book.key, name=book.name, set_aside=bool(aside), balances=line)
         )
 
-    missing = [
-        MissingDebt(
-            name=clean_name(s.merchant_name or s.description or "Loan"),
-            payment=stream_amount(s)[0],
-        )
-        for s in streams
-        if s.stream_id not in used
-        and (_is_loan_payment(s) or s.commitment == "debt")
-        and not (s.category_detailed or "").endswith("CREDIT_CARD_PAYMENT")
-        and not _is_mortgage(s)
-    ]
+    missing = [u for u in owing.unknown if u.category != "mortgage"]
 
     year = min(months, 12)
     month = split_month(

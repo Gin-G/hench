@@ -24,7 +24,7 @@ backend/app/access.py      Cloudflare Access JWT verification
 backend/app/keys.py, crypto.py   Per-user data keys (OpenBao Transit or local Fernet) and field encryption
 backend/app/cli.py         `python -m app.cli {sync,check,longmont,xcel,encrypt,recategorize,keys,users,merge}`
 backend/app/certs/         Public Sectigo intermediate cert; the Longmont portal omits it from its chain, so longmont.py adds it
-backend/alembic/versions/  Numbered migrations 0001_... to 0022_...
+backend/alembic/versions/  Numbered migrations 0001_... to 0023_...
 frontend/src/              App.svelte + lib/*.svelte views, lib/api.js
 helm/hench/                Chart: backend, frontend, sync CronJob, CNPG cluster, ExternalSecrets, ingress/middleware, NetworkPolicy, ntfy
 REVIEW.md                  Security/code review notes and design decisions
@@ -80,6 +80,8 @@ Env (all in `backend/app/config.py`): `DATABASE_URL`, `PLAID_CLIENT_ID`, `PLAID_
 - Every query must run with a user in scope (`tenancy.py`); a query without one fails by design. New user-owned tables need the same scoping, and identifying text columns need per-user encryption (see `crypto.py`/`keys.py`; amounts and dates stay plaintext so SQL can sum them).
 - Plaid natural keys (`item_id`, `account_id`, `transaction_id`) are primary keys, which keeps sync idempotent.
 - Plaid sign convention is kept: positive = money out. `services/sankey.py` depends on it.
+- Category names shown, filtered by and offered come from `services/groups.py` (`place_of`, `choices`), the same as the chart and budgets. Item names must stay unique across groups.
+- Everything owed is `services.bills.build_debts`: linked accounts, bills with a balance, and holdings of kind debt (`holding:<id>`, with `apr` and the `stream_id` of the detected payment that pays them). Loans only seen being paid are in `unknown`, outside the totals.
 - The category in force is `services.sankey.effective`: a correction by hand, then a rule, then Plaid. Use it rather than reading the columns. Any change to the rules refiles every transaction (`services/rules.recategorize`).
 - Money is Decimal (a string in JSON) wherever it feeds a calculation; transactions and the Sankey send floats, for display only.
 - Manual corrections (category overrides, account `nickname`, `hidden`) live where sync never writes them.

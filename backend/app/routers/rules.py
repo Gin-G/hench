@@ -15,6 +15,7 @@ from sqlalchemy.orm import selectinload
 from ..db import get_session
 from ..models import Rule, Transaction
 from ..schemas import RuleChange, RuleIn, RuleMatches, RuleOut
+from ..services.groups import place_of
 from ..services.rules import CompiledRule, recategorize
 
 router = APIRouter(prefix="/rules", tags=["rules"])
@@ -42,6 +43,9 @@ async def _listed(session: AsyncSession) -> list[RuleOut]:
             match_type=r.match_type,
             category_primary=r.category_primary,
             category_detailed=r.category_detailed,
+            category_label=place_of(
+                r.category_primary, r.category_detailed or r.category_primary
+            )[1],
             enabled=r.enabled,
             count=counts[r.id],
         )

@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from ..db import get_session
-from ..models import Holding, HoldingValue
+from ..models import Holding, HoldingValue, RecurringStream
 from ..schemas import HoldingIn, HoldingOut, HoldingUpdate, NetWorthResponse
 from ..services.networth import build_networth
 
@@ -46,6 +46,23 @@ async def _check_secured_by(
         )
 
 
+async def _check_paid_by(
+    session: AsyncSession, kind: str, stream_id: str | None, own_id: int | None = None
+) -> None:
+    if stream_id is None:
+        return
+    stream = await session.get(RecurringStream, stream_id)
+    if kind != "debt" or stream is None or stream.direction != "outflow":
+        raise HTTPException(
+            status_code=422, detail="Only a debt can be paid by a detected payment going out"
+        )
+    other = await session.scalar(
+        select(Holding).where(Holding.stream_id == stream_id, Holding.id != (own_id or 0))
+    )
+    if other is not None:
+        raise HTTPException(status_code=422, detail=f"That payment already pays {other.name}")
+
+
 def _record(holding: Holding, value, on: date) -> None:
     """Make value the figure at ``on``, replacing one already entered that day."""
     for v in holding.values:
@@ -63,6 +80,7 @@ async def create_holding(
     body: HoldingIn, session: AsyncSession = Depends(get_session)
 ) -> Holding:
     await _check_secured_by(session, body.kind, body.secured_by_id)
+    await _check_paid_by(session, body.kind, body.stream_id)
     on = body.as_of or date.today()
     holding = Holding(
         name=body.name.strip(),
@@ -71,6 +89,8 @@ async def create_holding(
         value=body.value,
         as_of=on,
         secured_by_id=body.secured_by_id,
+        apr=body.apr if body.kind == "debt" else None,
+        stream_id=body.stream_id,
         notes=body.notes,
         values=[],
     )
@@ -97,6 +117,11 @@ async def update_holding(
     if "secured_by_id" in changes:
         await _check_secured_by(session, holding.kind, body.secured_by_id, holding.id)
         holding.secured_by_id = body.secured_by_id
+    if "apr" in changes and holding.kind == "debt":
+        holding.apr = body.apr
+    if "stream_id" in changes:
+        await _check_paid_by(session, holding.kind, body.stream_id, holding.id)
+        holding.stream_id = body.stream_id
     if changes.get("value") is not None:
         _record(holding, body.value, body.as_of or date.today())
     await session.flush()

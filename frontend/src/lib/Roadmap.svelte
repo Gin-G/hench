@@ -108,6 +108,7 @@
   const share = (v) => (split.income > 0 ? Math.min(Math.max(v / Math.max(split.income, split.income - split.left), 0), 1) * 100 : 0);
 
   const hasTypical = $derived(cards.some((d) => d.typical_payment != null || d.typical_charges != null));
+  const noPayment = $derived((data?.debts ?? []).filter((d) => d.payment == null && Number(d.balances[0]) > 0));
   const noRate = $derived((data?.debts ?? []).filter((d) => d.rate == null));
   const monthOf = (d) => fmtDate(d, { month: "short", year: "numeric" });
   const labels = $derived(data ? data.dates.map((d, i) => (i ? monthOf(d) : "Now")) : []);
@@ -339,7 +340,7 @@
     </section>
   {/if}
 
-  {#if data.missing.length || noRate.length}
+  {#if data.missing.length || noRate.length || noPayment.length}
     <section class="panel gaps">
       <h2>Missing from this picture</h2>
       <ul>
@@ -347,11 +348,14 @@
           <li>
             No balance known, so not counted:
             {#each data.missing as m, i}{i ? ", " : " "}<strong>{m.name}</strong>{#if m.payment != null}&nbsp;({fmtMoney(m.payment)}){/if}{/each}.
-            Add each under Bills &amp; debt → Your bills with its balance and rate, then hide the detected payment so it isn't counted twice.
+            Add each one's balance and rate in the debt list under Bills &amp; debt.
           </li>
         {/if}
         {#if noRate.length}
-          <li>No rate known, so shown with no interest: <strong>{noRate.map((d) => d.name).join(", ")}</strong>. Set it under Bills &amp; debt → Rates &amp; autopay.</li>
+          <li>No rate known, so shown with no interest: <strong>{noRate.map((d) => d.name).join(", ")}</strong>. Set it in the debt list under Bills &amp; debt.</li>
+        {/if}
+        {#if noPayment.length}
+          <li>No payment known, so shown as never going down: <strong>{noPayment.map((d) => d.name).join(", ")}</strong>.</li>
         {/if}
       </ul>
     </section>

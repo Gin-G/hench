@@ -6,11 +6,13 @@ from datetime import date
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from ..db import get_session
-from ..models import CategoryOverride, Transaction
-from ..schemas import SankeyResponse
-from ..services.sankey import build_sankey
+from ..models import Transaction
+from ..schemas import CategoryChoice, CategoryChoices, SankeyResponse
+from ..services.groups import choices
+from ..services.sankey import UNCATEGORIZED, build_sankey, effective
 
 router = APIRouter(tags=["sankey"])
 
@@ -37,15 +39,19 @@ async def available_months(
     return list(rows)
 
 
-@router.get("/categories", response_model=list[str])
-async def categories(session: AsyncSession = Depends(get_session)) -> list[str]:
-    """Distinct effective primary categories seen, for the override dropdown."""
-    seen: set[str] = set()
-    for col in (
-        Transaction.category_primary,
-        Transaction.pfc_primary,
-        CategoryOverride.category_primary,
-    ):
-        rows = (await session.scalars(select(distinct(col)))).all()
-        seen.update(r for r in rows if r)
-    return sorted(seen)
+@router.get("/categories", response_model=list[CategoryChoices])
+async def categories(session: AsyncSession = Depends(get_session)) -> list[CategoryChoices]:
+    """What a transaction can be filed under or filtered by, named and grouped
+    as in the chart, with any others in use."""
+    txns = await session.scalars(select(Transaction).options(selectinload(Transaction.override)))
+    seen = {effective(t) for t in txns}
+    return [
+        CategoryChoices(
+            group=group,
+            items=[
+                CategoryChoice(label=label, category_primary=primary, category_detailed=detailed)
+                for label, primary, detailed in items
+            ],
+        )
+        for group, items in choices({c for c in seen if c[0] != UNCATEGORIZED})
+    ]

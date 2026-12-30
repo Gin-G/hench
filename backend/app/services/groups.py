@@ -85,7 +85,9 @@ _PRIMARY: dict[str, tuple[str, str]] = {
     # Card annual and balance-transfer fees and interest: the cost of debt.
     "BANK_FEES": (DEBT, "Interest & Fees"),
     "RENT_AND_UTILITIES": (UTILITIES, "Other Utilities"),
-    "FOOD_AND_DRINK": (FOOD, "Coffee & Treats"),
+    # Only from a correction or rule that says no more than "food": Plaid
+    # always does.
+    "FOOD_AND_DRINK": (FOOD, "Other Food"),
     "TRANSPORTATION": (TRANSPORT, "Transit & Rides"),
     "GENERAL_MERCHANDISE": (SHOPPING, "Other Shopping"),
     "HOME_IMPROVEMENT": (SHOPPING, "Home & Garden"),
@@ -143,3 +145,55 @@ def group_of(primary: str, detailed: str) -> tuple[str, str]:
     if primary in _PRIMARY:
         return _PRIMARY[primary]
     return MISC, primary.replace("_", " ").title() if primary.isupper() else primary
+
+
+INCOME = "Income"
+TRANSFERS_IN = "Transfers In"
+_INCOME = {
+    "INCOME": OTHER_INCOME,
+    "GAMBLING_WINNINGS": WINNINGS,
+    "TRANSFER_IN": TRANSFERS_IN,
+}
+
+
+def place_of(primary: str, detailed: str, name: str | None = None) -> tuple[str, str]:
+    """(group, item) as group_of, with money in told apart too: what the
+    transactions list shows, filters by and offers."""
+    if primary in _INCOME:
+        source = income_source_of(primary, detailed, name)
+        return INCOME, _INCOME[primary] if source == OTHER_INCOME else source
+    return group_of(primary, detailed)
+
+
+# Where several of Plaid's categories share an item, the one that stands for
+# it when it is picked; the first listed otherwise.
+_STANDS_FOR = {
+    "Electric & Water": "RENT_AND_UTILITIES_WATER",
+    "Transfers out": "TRANSFER_OUT_ACCOUNT_TRANSFER",
+}
+# Plaid's primaries, longest first, to split one off a detailed category.
+_PRIMARIES = sorted({*_PRIMARY, *_INCOME}, key=len, reverse=True)
+
+
+def choices(seen: set[tuple[str, str]]) -> list[tuple[str, list[tuple[str, str, str | None]]]]:
+    """Every category that can be picked, by group: (item, primary, detailed).
+
+    ``seen`` are the (primary, detailed) in use, for ones of the user's own.
+    """
+    found: dict[str, dict[str, tuple[str, str | None]]] = {g: {} for g in [*GROUPS, INCOME]}
+    for detailed, (group, item) in _DETAILED.items():
+        if _STANDS_FOR.get(item, detailed) == detailed:
+            primary = next(p for p in _PRIMARIES if detailed.startswith(p + "_"))
+            found[group].setdefault(item, (primary, detailed))
+    for primary, (group, item) in _PRIMARY.items():
+        found[group].setdefault(item, (primary, None))
+    found[INCOME] = {
+        PAYCHECKS: ("INCOME", "INCOME_WAGES"),
+        OTHER_INCOME: ("INCOME", "INCOME_OTHER_INCOME"),
+        WINNINGS: ("GAMBLING_WINNINGS", None),
+        TRANSFERS_IN: ("TRANSFER_IN", None),
+    }
+    for primary, detailed in sorted(seen):
+        group, item = place_of(primary, detailed)
+        found[group].setdefault(item, (primary, None if detailed == primary else detailed))
+    return [(g, [(i, *found[g][i]) for i in sorted(found[g])]) for g in found]

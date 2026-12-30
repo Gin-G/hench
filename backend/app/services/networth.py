@@ -175,6 +175,13 @@ async def build_networth(session: AsyncSession, today: date) -> NetWorthResponse
                 holding=HoldingOut.model_validate(h),
             )
         )
+    # A bill paying a balance down is a debt like any other.
+    bills = (await session.scalars(select(Bill).where(Bill.active.is_(True)))).all()
+    billed = [b for b in bills if b.balance]
+    for b in billed:
+        lines.append(
+            NetWorthLine(source="bill", ref_id=str(b.id), name=b.name, kind="debt", category="other", value=b.balance)
+        )
     assets = sum((l.value for l in lines if l.kind == "asset"), ZERO)
     debts = sum((l.value for l in lines if l.kind == "debt"), ZERO)
 
@@ -227,7 +234,9 @@ async def build_networth(session: AsyncSession, today: date) -> NetWorthResponse
             (_holding_value(h, end) for h in holdings if h.kind == "asset"), ZERO
         )
         manual_debts = sum(
-            (_holding_value(h, end) for h in holdings if h.kind == "debt"), ZERO
+            (_holding_value(h, end) for h in holdings if h.kind == "debt"),
+            # Only a bill's latest balance is kept, so it stands for the past too.
+            sum((b.balance for b in billed), ZERO),
         )
         history.append(
             NetWorthPoint(
@@ -304,6 +313,7 @@ async def build_networth(session: AsyncSession, today: date) -> NetWorthResponse
 
     # --- Regular payments ----------------------------------------------------
     commitments: list[CommitmentLine] = []
+    owed_on = {h.stream_id: h.value for h in holdings if h.kind == "debt" and h.stream_id}
     visible = [
         s
         for s in streams
@@ -347,13 +357,17 @@ async def build_networth(session: AsyncSession, today: date) -> NetWorthResponse
                 ref_id=s.stream_id,
                 name=s.merchant_name or clean_name(s.description or "Recurring payment"),
                 commitment=s.commitment
-                or _guess_commitment(s.category_primary, s.category_detailed),
+                or (
+                    "debt"
+                    if s.stream_id in owed_on
+                    else _guess_commitment(s.category_primary, s.category_detailed)
+                ),
+                owed=owed_on.get(s.stream_id),
                 chosen=s.commitment is not None,
                 monthly=_q(abs(amount) * _PER_MONTH.get(s.frequency or "", Decimal(1))),
                 frequency=s.frequency,
             )
         )
-    bills = (await session.scalars(select(Bill).where(Bill.active.is_(True)))).all()
     for b in bills:
         if b.amount is None or b.frequency == "once":
             continue

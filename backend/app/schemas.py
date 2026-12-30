@@ -329,8 +329,9 @@ class UpcomingResponse(BaseModel):
 
 
 class DebtOut(BaseModel):
-    source: Literal["plaid", "manual"]
-    # account_id, or the bill id for manual debts.
+    source: Literal["plaid", "manual", "holding"]
+    # account_id, the bill id for manual debts, "holding:" and the id for one
+    # entered under what is owed.
     ref_id: str
     name: str
     institution: str | None = None
@@ -369,11 +370,29 @@ class DebtOut(BaseModel):
     next_due_date: date | None = None
     statement_balance: Decimal | None = None
     is_overdue: bool = False
+    # The detected payment that pays it, when that is where its payment is
+    # known from.
+    stream_id: str | None = None
+    # Entered by hand: for editing, and to say how old the balance is.
+    holding: "HoldingOut | None" = None
+
+
+class UnknownDebt(BaseModel):
+    """A loan seen being paid whose balance is not known."""
+
+    stream_id: str
+    name: str
+    payment: Decimal | None = None
+    next_due_date: date | None = None
+    # A guess at the kind of holding, from the payment's category.
+    category: str = "other"
 
 
 class DebtsResponse(BaseModel):
     # Highest current rate first.
     debts: list[DebtOut]
+    # Being paid, but left out of the total until a balance is entered.
+    unknown: list[UnknownDebt] = []
     total_balance: Decimal
     total_minimum: Decimal
     # Where extra money should go now, and why.
@@ -482,6 +501,8 @@ class TransactionOut(BaseModel):
     # Effective category (override > rule/PFC).
     category_primary: str | None
     category_detailed: str | None
+    # The same as the chart and the budgets name it.
+    category_label: str
     # Original Plaid category, surfaced so the UI can show what was overridden.
     pfc_primary: str | None
     pfc_detailed: str | None
@@ -528,6 +549,7 @@ class RuleOut(BaseModel):
     match_type: str
     category_primary: str
     category_detailed: str | None
+    category_label: str
     enabled: bool
     # Transactions it files now. A rule higher up may have claimed some it
     # would match.
@@ -545,6 +567,19 @@ class RuleMatches(BaseModel):
     # Of those, the ones corrected by hand, which stay as they are.
     corrected: int
     names: list[str]
+
+
+class CategoryChoice(BaseModel):
+    label: str
+    category_primary: str
+    category_detailed: str | None = None
+
+
+class CategoryChoices(BaseModel):
+    """What a transaction can be filed under, one group of the chart."""
+
+    group: str
+    items: list[CategoryChoice]
 
 
 class OverrideRequest(BaseModel):
@@ -645,6 +680,9 @@ class HoldingIn(BaseModel):
     # Defaults to today.
     as_of: date | None = None
     secured_by_id: int | None = None
+    # Debts only.
+    apr: Decimal | None = Field(default=None, ge=0, le=100)
+    stream_id: str | None = None
     notes: str | None = None
 
 
@@ -657,6 +695,9 @@ class HoldingUpdate(BaseModel):
     value: Decimal | None = Field(default=None, ge=0)
     as_of: date | None = None
     secured_by_id: int | None = None
+    # Debts only.
+    apr: Decimal | None = Field(default=None, ge=0, le=100)
+    stream_id: str | None = None
     notes: str | None = None
 
 
@@ -670,14 +711,16 @@ class HoldingOut(BaseModel):
     value: Decimal
     as_of: date
     secured_by_id: int | None = None
+    apr: Decimal | None = None
+    stream_id: str | None = None
     notes: str | None = None
 
 
 class NetWorthLine(BaseModel):
     """One thing owned or owed, linked or entered by hand."""
 
-    source: Literal["linked", "manual"]
-    # account_id for a linked account, the holding's id for a manual one.
+    source: Literal["linked", "manual", "bill"]
+    # account_id for a linked account, the holding's or the bill's id otherwise.
     ref_id: str
     name: str
     kind: HoldingKind
@@ -882,13 +925,6 @@ class RoadmapSavings(BaseModel):
     balances: list[Decimal]
 
 
-class MissingDebt(BaseModel):
-    """A loan seen being paid whose balance is not known."""
-
-    name: str
-    payment: Decimal | None = None
-
-
 class RoadmapMonth(BaseModel):
     """Where a typical month's income goes under the plan, before any what-if:
     the average of the next full months, up to a year of them."""
@@ -917,6 +953,6 @@ class RoadmapResponse(BaseModel):
     plan_cards: list[Decimal]
     plan_loans: list[Decimal]
     plan_interest: Decimal
-    missing: list[MissingDebt]
+    missing: list[UnknownDebt]
     # Null when no paychecks are known yet.
     month: RoadmapMonth | None = None

@@ -481,7 +481,7 @@
                   <td class="pname">
                     {l.name}
                     <span class="sub">
-                      {categoryLabel(l)}{l.detail ? ` · ${l.detail}` : ""}{l.source === "linked" ? " · linked" : ""}
+                      {categoryLabel(l)}{l.detail ? ` · ${l.detail}` : ""}{l.source === "linked" ? " · linked" : l.source === "bill" ? " · from your bills" : ""}
                       {#if l.source === "manual"} · as of {fmtDate(l.as_of, { month: "short", day: "numeric", year: "numeric" })}{/if}
                     </span>
                   </td>

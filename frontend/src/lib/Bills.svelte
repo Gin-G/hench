@@ -185,7 +185,7 @@
   <div class="tile">
     <span class="label">Total debt</span>
     <span class="value">{debts ? fmtMoney(debts.total_balance) : "—"}</span>
-    <span class="sub">{debts ? `${fmtMoney(debts.total_minimum)} in minimums` : ""}</span>
+    <span class="sub">{debts ? `${fmtMoney(debts.total_minimum)} a month at least${debts.unknown.length ? `; ${debts.unknown.length} not counted, no balance` : ""}` : ""}</span>
   </div>
   <div class="tile" class:alert={overdue.length}>
     {#if overdue.length}

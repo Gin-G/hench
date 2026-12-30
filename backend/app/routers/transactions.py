@@ -15,6 +15,7 @@ from ..schemas import (
     TransactionList,
     TransactionOut,
 )
+from ..services.groups import place_of
 from ..services.sankey import UNCATEGORIZED, effective
 from ..services.schedule import month_bounds
 
@@ -25,9 +26,15 @@ router = APIRouter(prefix="/transactions", tags=["transactions"])
 _UNSURE = {"LOW", "UNKNOWN"}
 
 
+def _place(txn: Transaction) -> tuple[str, str]:
+    """The group and item of the category in force."""
+    return place_of(*effective(txn), txn.name)
+
+
 def _to_out(txn: Transaction) -> TransactionOut:
     overridden = txn.override is not None
     primary, detailed = effective(txn)
+    label = _place(txn)[1]
     if primary == UNCATEGORIZED:
         primary = detailed = None
     return TransactionOut(
@@ -40,6 +47,7 @@ def _to_out(txn: Transaction) -> TransactionOut:
         pending=txn.pending,
         category_primary=primary,
         category_detailed=detailed,
+        category_label=label,
         pfc_primary=txn.pfc_primary,
         pfc_detailed=txn.pfc_detailed,
         is_overridden=overridden,
@@ -57,7 +65,8 @@ async def list_transactions(
     start: date | None = None,
     end: date | None = None,
     account_id: str | None = None,
-    category: str | None = Query(None, description="effective primary category"),
+    category: str | None = Query(None, description="an item of GET /categories"),
+    group: str | None = Query(None, description="a group of GET /categories"),
     search: str | None = None,
     limit: int = Query(100, le=500),
     offset: int = 0,
@@ -73,35 +82,21 @@ async def list_transactions(
         conditions.append(Transaction.date < end)
     if account_id:
         conditions.append(Transaction.account_id == account_id)
-    if category:
-        # The category in force, as services.sankey.effective: a correction
-        # wins over a rule, which wins over Plaid.
-        conditions.append(
-            func.coalesce(
-                CategoryOverride.category_primary,
-                Transaction.category_primary,
-                Transaction.pfc_primary,
-            )
-            == category
-        )
-    base = (
-        select(Transaction)
-        .outerjoin(
-            CategoryOverride, CategoryOverride.transaction_id == Transaction.transaction_id
-        )
-        .where(*conditions)
-    )
+    base = select(Transaction).where(*conditions)
     ordered = base.options(selectinload(Transaction.override)).order_by(
         Transaction.date.desc(), Transaction.transaction_id
     )
-    if search:
-        # Names are encrypted, so a search reads every row the other filters
-        # leave and matches them here.
-        needle = search.lower()
+    if search or category or group:
+        # Names are encrypted, and what a category counts as is worked out in
+        # services.groups, so these read every row the other filters leave and
+        # match them here.
+        needle = (search or "").lower()
         found = [
             t
             for t in (await session.scalars(ordered)).all()
-            if needle in (t.name or "").lower() or needle in (t.merchant_name or "").lower()
+            if (needle in (t.name or "").lower() or needle in (t.merchant_name or "").lower())
+            and (not category or _place(t)[1] == category)
+            and (not group or _place(t)[0] == group)
         ]
         return TransactionList(
             total=len(found), transactions=[_to_out(t) for t in found[offset : offset + limit]]
